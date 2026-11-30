@@ -30,10 +30,16 @@ enum State {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    configured_git(dir, &[], args)
+}
+
+/// [`git`] with the settings `config` (`key=value`), which replace those of the repository.
+fn configured_git(dir: &Path, config: &[String], args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new(process::resolve("git").ok()?);
     // a file system monitor of the repository config would be a program git starts
     command
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        .args(config.iter().flat_map(|setting| ["-c", setting]))
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -90,11 +96,43 @@ fn hash(path: &Path) -> std::io::Result<[u8; 32]> {
     }
 }
 
+/// The settings under which `git status` starts no program of the configuration `config` (the
+/// output of `config --list -z`): no hooks and no filters. `None` when a filter cannot be named on
+/// the command line.
+fn without_programs(config: &[u8]) -> Option<Vec<String>> {
+    let mut settings = vec!["core.hooksPath=/dev/null".to_owned()];
+    for entry in config.split(|&b| b == 0) {
+        let key = entry.split(|&b| b == b'\n').next().unwrap_or_default();
+        let Some(rest) = key.strip_prefix(b"filter.") else {
+            continue;
+        };
+        let Some(dot) = rest.iter().rposition(|&b| b == b'.') else {
+            continue;
+        };
+        let name = std::str::from_utf8(&rest[..dot]).ok()?;
+        if name.contains('=') {
+            return None;
+        }
+        for (key, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            let setting = format!("filter.{name}.{key}={value}");
+            if !settings.contains(&setting) {
+                settings.push(setting);
+            }
+        }
+    }
+    Some(settings)
+}
+
 /// The state of the working tree that holds `dir`; `None` outside one. With the snapshot of the
 /// start as `before`, also `None` when the git configuration changed since: the agent may have
 /// written it, and the programs it names (filters, remotes) would run without the limits of the
-/// script.
-pub(crate) fn snapshot(dir: &Path, before: Option<&Snapshot>) -> Option<Snapshot> {
+/// script. With `guarded` (a triggered run) git starts no hook and no filter at all.
+pub(crate) fn snapshot(dir: &Path, before: Option<&Snapshot>, guarded: bool) -> Option<Snapshot> {
     let top = git(dir, &["rev-parse", "--show-toplevel"])?;
     let top = top.strip_suffix(b"\n").unwrap_or(&top);
     let root = path_of(top);
@@ -103,8 +141,14 @@ pub(crate) fn snapshot(dir: &Path, before: Option<&Snapshot>) -> Option<Snapshot
     if before.is_some_and(|b| b.config != config) {
         return None;
     }
-    let status = git(
+    let settings = if guarded {
+        without_programs(&config)?
+    } else {
+        Vec::new()
+    };
+    let status = configured_git(
         dir,
+        &settings,
         &[
             "status",
             "--porcelain",
@@ -138,5 +182,26 @@ impl Snapshot {
             })
             .map(|(path, _)| String::from_utf8_lossy(path).into_owned())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_filter_of_the_configuration_is_switched_off() {
+        let config = b"core.bare\nfalse\0filter.a.b.clean\nx\0filter.a.b.required\ntrue\0";
+        assert_eq!(
+            without_programs(config).unwrap(),
+            [
+                "core.hooksPath=/dev/null",
+                "filter.a.b.clean=",
+                "filter.a.b.smudge=",
+                "filter.a.b.process=",
+                "filter.a.b.required=false",
+            ]
+        );
+        assert_eq!(without_programs(b"filter.a=b.clean\nx\0"), None);
     }
 }

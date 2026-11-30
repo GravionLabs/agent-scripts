@@ -64,6 +64,11 @@ struct RunArgs {
     /// Refuse the script unless the SHA-256 of its content is this hex value.
     #[arg(long, value_name = "HASH")]
     expect_sha256: Option<String>,
+    /// Run with the limits of a run nobody watches (a schedule): only the file tools of the script,
+    /// inside the directory of the run, without any settings of the user or the repository. The run
+    /// is an error when it needs a decision or a tool call is denied.
+    #[arg(long)]
+    triggered: bool,
 }
 
 fn input(value: &str) -> Result<(String, String), String> {
@@ -263,6 +268,7 @@ fn run_script(args: RunArgs) -> ExitCode {
         selection,
         inputs: args.inputs.into_iter().collect(),
         expect_sha256: args.expect_sha256,
+        triggered: args.triggered,
     };
     let cancel = match on_signals() {
         Ok(cancel) => cancel,
@@ -289,6 +295,11 @@ fn run_script(args: RunArgs) -> ExitCode {
         let _ = writeln!(stderr, "{}", clean(&format!("warning: {warning}")));
     }
     let record = &outcome.record;
+    if !record.dropped_tools.is_empty() {
+        let tools = record.dropped_tools.join(", ");
+        let line = format!("warning: not given to a triggered run: {tools}");
+        let _ = writeln!(stderr, "{}", clean(&line));
+    }
     let mut stdout = std::io::stdout();
     if args.json {
         out(&record.to_json().to_string());

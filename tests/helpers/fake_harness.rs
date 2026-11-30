@@ -14,8 +14,11 @@
 //! - `FAKE_STARTED`: a file it creates with its process id when it is ready.
 //! - `FAKE_SLEEP_MS`: how long it stays.
 //! - `FAKE_EXIT`: its exit code.
+//!
+//! A variable may also be given as an argument `FAKE_X=value`, for a test of the library, which
+//! cannot give the harness an environment.
 
-use std::env::var;
+use std::env::VarError;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -23,6 +26,13 @@ use std::time::{Duration, Instant};
 
 /// A forgotten child ends by itself.
 const CHILD_LIFE: Duration = Duration::from_secs(60);
+
+fn var(name: &str) -> Result<String, VarError> {
+    let prefix = format!("{name}=");
+    std::env::args()
+        .find_map(|a| a.strip_prefix(&prefix).map(str::to_owned))
+        .map_or_else(|| std::env::var(name), Ok)
+}
 
 fn main() {
     if var("FAKE_LAUNCH").is_ok() {
