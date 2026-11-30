@@ -7,6 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::triggered;
+
 /// One harness. An empty list means that the harness has no such arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Harness {
@@ -23,6 +25,30 @@ pub struct Harness {
     pub allow_tool_args: Vec<String>,
     /// Keep the harness settings of the repository out.
     pub isolate_args: Vec<String>,
+    /// How a triggered run is limited; a harness without it refuses one.
+    pub triggered: Option<Triggered>,
+}
+
+/// The call of a triggered run (ADR 0020): its tools are those of the script that are listed here,
+/// limited by permission rules in the syntax of claude (`Read(//path/**)`, `Edit(//path/**)`), and
+/// the harness answers with the JSON result of claude, which names the denied tool calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Triggered {
+    /// Tools that only read.
+    pub read_tools: Vec<String>,
+    /// Tools that write files; `Edit` rules limit them.
+    pub write_tools: Vec<String>,
+    /// In place of `isolate_args`: no setting of the user or the repository applies, nothing asks.
+    pub args: Vec<String>,
+    /// `{settings}` is replaced by the permission rules as JSON.
+    pub settings_args: Vec<String>,
+}
+
+/// The argv of a triggered call and the tool entries of the script it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggeredArgv {
+    pub argv: Vec<String>,
+    pub dropped: Vec<String>,
 }
 
 /// What a script puts into the argv.
@@ -40,6 +66,33 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// The triggered call of claude. `--restricted` ignores the user, project and local settings and
+/// keeps the file tools in the working directory, `--safe-mode` loads no hooks, plugins, MCP servers
+/// or memory files; the login is still used.
+fn claude_triggered() -> Triggered {
+    Triggered {
+        read_tools: strings(&["Read", "Grep", "Glob"]),
+        write_tools: strings(&["Edit", "Write"]),
+        args: strings(&[
+            "--restricted",
+            "--safe-mode",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            "--disable-slash-commands",
+            "--permission-mode",
+            "dontAsk",
+            "--permission-prompts",
+            "none",
+            "--output-format",
+            "json",
+        ]),
+        settings_args: strings(&["--settings", "{settings}"]),
+    }
+}
+
 /// The built-in definitions. `copilot` has no `isolate_args`: it reads
 /// `.github/copilot/settings.json` of the repository and has no flag to skip it, so it runs no
 /// script.
@@ -53,6 +106,7 @@ pub fn builtins() -> Vec<Harness> {
             tools_args: strings(&["--tools", "{tools}"]),
             allow_tool_args: strings(&["--allowedTools", "{tool}"]),
             isolate_args: strings(&["--setting-sources", "user", "--strict-mcp-config"]),
+            triggered: Some(claude_triggered()),
         },
         Harness {
             id: "copilot".into(),
@@ -62,6 +116,8 @@ pub fn builtins() -> Vec<Harness> {
             tools_args: strings(&["--available-tools", "{tools}"]),
             allow_tool_args: strings(&["--allow-tool", "{tool}"]),
             isolate_args: Vec::new(),
+            // not before its tool names are verified
+            triggered: None,
         },
     ]
 }
@@ -122,6 +178,8 @@ fn parse(id: &str, entry: &Value) -> Result<Harness, String> {
         tools_args: list("toolsArgs")?,
         allow_tool_args: list("allowToolArgs")?,
         isolate_args: list("isolateArgs")?,
+        // the list of a triggered run is fixed: a config file cannot set or widen it
+        triggered: None,
     })
 }
 
@@ -200,16 +258,105 @@ impl Harness {
         for entry in call.tools {
             argv.extend(expand(&self.allow_tool_args, "{tool}", entry));
         }
+        self.print(&mut argv, call.prompt);
+        Ok(argv)
+    }
+
+    /// The argv of a triggered call in the directory `root` (a rule path): `command`, the triggered
+    /// `args`, `model_args`, `tools_args` with the listed tools of the script, the permission rules
+    /// and `print_args`. With `writes` unset no tool that writes is given. An error is the reason
+    /// why the call is refused; there is no fallback to [`Harness::argv`].
+    pub(crate) fn triggered_argv(
+        &self,
+        call: Call<'_>,
+        root: &str,
+        writes: bool,
+    ) -> Result<TriggeredArgv, String> {
+        let id = &self.id;
+        let Some(limits) = &self.triggered else {
+            return Err(format!(
+                "the harness {id:?} has no list of tools for triggered runs, so it runs none (only the built-in claude has one)"
+            ));
+        };
+        if self.command.first().is_none_or(|p| p.trim().is_empty()) {
+            return Err(format!("the harness {id:?} has no command"));
+        }
+        if !takes(&self.tools_args, "{tools}")
+            || !takes(&self.print_args, "{prompt}")
+            || !takes(&limits.settings_args, "{settings}")
+            || limits.args.is_empty()
+        {
+            return Err(format!(
+                "the harness {id:?} cannot limit a triggered run: it needs toolsArgs, printArgs, triggered args and settings args"
+            ));
+        }
+        let mut argv = self.command.clone();
+        argv.extend(limits.args.iter().cloned());
+        if let Some(model) = call.model {
+            let model = checked("the model", model)?;
+            argv.extend(expand(&self.model_args, "{model}", model));
+        }
+        let mut names: Vec<&str> = Vec::new();
+        let mut allow: Vec<String> = Vec::new();
+        let mut dropped: Vec<String> = Vec::new();
+        for entry in call.tools {
+            checked("the tool", entry)?;
+            let name = tool_name(entry);
+            let write = limits.write_tools.iter().any(|t| t == name);
+            let read = limits.read_tools.iter().any(|t| t == name);
+            // `None` for the whole directory, `Err` for a rule that cannot be proven
+            let scope = match entry[name.len()..].strip_prefix('(') {
+                None => Ok(None),
+                // only the rules of Read and Edit are known to limit a path
+                Some(_) if matches!(name, "Grep" | "Glob") => Err(()),
+                Some(rest) => rest
+                    .strip_suffix(')')
+                    .and_then(|scope| triggered::scope_below(root, scope))
+                    .map(Some)
+                    .ok_or(()),
+            };
+            let Ok(scope) = scope else {
+                dropped.push(entry.clone());
+                continue;
+            };
+            if !(read || write && writes) {
+                dropped.push(entry.clone());
+                continue;
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            let rule = if write {
+                Some("Edit")
+            } else {
+                (name == "Read").then_some("Read")
+            };
+            if let Some(rule) = rule {
+                let path = scope.unwrap_or_else(|| format!("{root}/**"));
+                let rule = format!("{rule}({path})");
+                if !allow.contains(&rule) {
+                    allow.push(rule);
+                }
+            }
+        }
+        argv.extend(expand(&self.tools_args, "{tools}", &names.join(",")));
+        let settings = triggered::settings(root, &allow);
+        argv.extend(expand(&limits.settings_args, "{settings}", &settings));
+        self.print(&mut argv, call.prompt);
+        Ok(TriggeredArgv { argv, dropped })
+    }
+
+    /// Appends `print_args` with the prompt.
+    fn print(&self, argv: &mut Vec<String>, prompt: &str) {
         // A prompt such as a Markdown list starts with `-`, which a harness reads as an option.
         let guarded;
-        let prompt = if call.prompt.starts_with('-') || call.prompt == BYPASS {
-            guarded = format!("\n{}", call.prompt);
+        let prompt = if prompt.starts_with('-') || prompt == BYPASS {
+            guarded = format!("\n{prompt}");
             &guarded
         } else {
-            call.prompt
+            prompt
         };
         argv.extend(expand(&self.print_args, "{prompt}", prompt));
-        Ok(argv)
     }
 }
 
@@ -382,6 +529,110 @@ mod tests {
     }
 
     #[test]
+    fn a_triggered_call_has_the_listed_tools_only_and_rules_inside_the_directory() {
+        let tools = strings(&[
+            "Read",
+            "Grep",
+            "Glob(src/**)",
+            "Edit(docs/**)",
+            "Write(//w/out.md)",
+            "Edit(/etc/**)",
+            "Write(../x)",
+            "Read(~/.ssh/**)",
+            "Bash",
+            "Bash(git status)",
+            "Task",
+            "Agent",
+            "WebFetch",
+            "WebSearch",
+            "mcp__poimen__start_agent",
+            "read",
+            "Edit(docs/**",
+        ]);
+        let call = Call {
+            model: Some("sonnet"),
+            tools: &tools,
+            prompt: "- p",
+        };
+        let got = claude().triggered_argv(call, "//w", true).unwrap();
+        assert_eq!(got.dropped, [&tools[2..3], &tools[5..]].concat());
+        let settings = triggered::settings(
+            "//w",
+            &strings(&["Read(//w/**)", "Edit(//w/docs/**)", "Edit(//w/out.md)"]),
+        );
+        let mut expected = strings(&["claude"]);
+        expected.extend(claude_triggered().args);
+        expected.extend(strings(&[
+            "--model",
+            "sonnet",
+            "--tools",
+            "Read,Grep,Edit,Write",
+            "--settings",
+            &settings,
+            "-p",
+            "\n- p",
+        ]));
+        assert_eq!(got.argv, expected);
+        assert!(
+            !got.argv
+                .iter()
+                .any(|a| a == "--allowedTools" || a == "user")
+        );
+
+        // without writes
+        let got = claude().triggered_argv(call, "//w", false).unwrap();
+        assert!(got.argv.windows(2).any(|a| a == ["--tools", "Read,Grep"]));
+        assert!(got.dropped.contains(&"Edit(docs/**)".to_owned()));
+        // a trigger never adds a tool
+        let none = Call { tools: &[], ..call };
+        let got = claude().triggered_argv(none, "//w", true).unwrap();
+        assert!(got.argv.windows(2).any(|a| a == ["--tools", ""]));
+    }
+
+    #[test]
+    fn the_rules_of_a_triggered_call_deny_protected_paths_in_any_case() {
+        let settings: Value = serde_json::from_str(&triggered::settings("//w", &[])).unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        assert_eq!(deny.len(), 24);
+        for rule in [
+            "Edit(//w/**/.[gG][iI][tT])",
+            "Edit(//w/**/.[gG][iI][tT]/**)",
+            "Edit(//w/**/[cC][lL][aA][uU][dD][eE].[mM][dD])",
+        ] {
+            assert!(deny.contains(&Value::from(rule)), "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_harness_without_a_triggered_list_has_no_triggered_call() {
+        let call = Call {
+            model: None,
+            tools: &[],
+            prompt: "p",
+        };
+        let mut copilot = builtins().remove(1);
+        copilot.isolate_args = strings(&["--isolated"]);
+        let no_settings = Harness {
+            triggered: Some(Triggered {
+                settings_args: Vec::new(),
+                ..claude_triggered()
+            }),
+            ..claude()
+        };
+        for harness in [builtins().remove(1), copilot, no_settings] {
+            harness.triggered_argv(call, "//w", true).unwrap_err();
+        }
+        for flag in ["--dangerously-skip-permissions", "bypassPermissions"] {
+            let tools = strings(&["Read", flag]);
+            let call = Call {
+                tools: &tools,
+                ..call
+            };
+            claude().triggered_argv(call, "//w", true).unwrap_err();
+        }
+    }
+
+    #[test]
     fn the_host_wins_over_the_config_and_the_config_over_a_built_in() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.json");
@@ -395,6 +646,7 @@ mod tests {
         assert_eq!(mine.command, ["mine"]);
         // replaced as a whole, not merged
         assert!(mine.isolate_args.is_empty());
+        assert!(mine.triggered.is_none());
         assert_eq!(find("copilot", &[], Some(&file)).unwrap(), builtins()[1]);
         let host = Harness {
             command: strings(&["hosts"]),

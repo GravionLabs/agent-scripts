@@ -16,7 +16,7 @@ use crate::expand::{self, ExpandError, Values};
 use crate::file_id::{self, FileId};
 use crate::format::{Issue, Script, Target};
 use crate::harness::{self, Call, Harness};
-use crate::{changes, dir, output, process};
+use crate::{changes, dir, output, process, triggered};
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub struct Record {
     /// Relative to the repository root; `None` outside a git working tree or without a start.
     pub changed_files: Option<Vec<String>>,
     pub output_error: Option<String>,
+    /// The tool entries of the script a triggered run did not give to the agent, as written.
+    pub dropped_tools: Vec<String>,
 }
 
 impl Record {
@@ -74,8 +76,20 @@ impl Record {
         if let Some(error) = &self.output_error {
             map.insert("outputError".into(), json!(error));
         }
+        if !self.dropped_tools.is_empty() {
+            map.insert("droppedTools".into(), json!(self.dropped_tools));
+        }
         Value::Object(map)
     }
+}
+
+/// Something a triggered run would have needed a user for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    /// The agent asks for a decision in the last line of its answer.
+    NeedsDecision,
+    /// The harness denied calls of these tools.
+    Denied(Vec<String>),
 }
 
 /// A run: the record and what a host shows beside it.
@@ -84,6 +98,8 @@ pub struct Outcome {
     pub record: Record,
     /// Why the status is not `ok`, when the runner knows.
     pub reason: Option<String>,
+    /// Why a triggered run that the harness finished is an `error`.
+    pub blocked: Option<Blocked>,
     /// The run was refused because the caller gave too little (a required input): a usage error.
     pub usage: bool,
     /// The warnings of the script file.
@@ -95,7 +111,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn new(status: Status, reason: Option<String>) -> Outcome {
+    pub(crate) fn new(status: Status, reason: Option<String>) -> Outcome {
         Outcome {
             record: Record {
                 status,
@@ -104,8 +120,10 @@ impl Outcome {
                 text: String::new(),
                 changed_files: None,
                 output_error: None,
+                dropped_tools: Vec::new(),
             },
             reason,
+            blocked: None,
             usage: false,
             warnings: Vec::new(),
             stderr: String::new(),
@@ -133,6 +151,9 @@ pub struct Request {
     pub inputs: BTreeMap<String, String>,
     /// Refuse a file whose content has another SHA-256 (hex).
     pub expect_sha256: Option<String>,
+    /// Nobody started or watches this run (a schedule): it runs with the limits of ADR 0020, or is
+    /// refused. See [`crate::triggered`].
+    pub triggered: bool,
 }
 
 /// What the program that runs scripts brings.
@@ -293,7 +314,7 @@ pub fn run(request: &Request, host: &Host, cancel: &AtomicBool) -> Outcome {
         })
         .flatten();
     let mut outcome = execute(&script, id, request, host, cancel);
-    outcome.events_warning = events.and_then(|events| events.finish(outcome.record.status));
+    outcome.events_warning = events.and_then(|events| events.finish(&outcome));
     outcome.warnings = script.warnings;
     outcome.record.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     outcome
@@ -319,6 +340,17 @@ fn execute(
         _ => {
             return refused(format!("{}: not a directory", request.dir.display()));
         }
+    };
+    // the permission rules name the directory with its symlinks resolved, and so does `{dir}`
+    let (dir, root) = if request.triggered {
+        let resolved = triggered::directory(&dir, host)
+            .and_then(|dir| triggered::rule_path(&dir).map(|root| (dir, root)));
+        match resolved {
+            Ok((dir, root)) => (dir, Some(root)),
+            Err(e) => return refused(e),
+        }
+    } else {
+        (dir, None)
     };
     let values = Values {
         file: request.file.clone(),
@@ -349,30 +381,69 @@ fn execute(
                 Ok(path) => path,
                 Err(outcome) => return *outcome,
             };
-            match output::resolve(&dir, &path) {
+            let checked = output::resolve(&dir, &path).and_then(|file| {
+                if root.is_some() {
+                    triggered::check_output(&file)?;
+                }
+                Ok(file)
+            });
+            match checked {
                 Ok(file) => Some((file, target == Target::Append)),
                 Err(e) => return refused(e),
             }
         }
     };
-    let argv = match harness.argv(Call {
+    let prompt = match root {
+        Some(_) => triggered::instructed(&prompt),
+        None => prompt,
+    };
+    let call = Call {
         model: script.model.as_deref(),
         tools: &script.tools,
         prompt: &prompt,
-    }) {
-        Ok(argv) => argv,
+    };
+    let built = match &root {
+        Some(root) => {
+            // every write below a protected directory is denied, so there is nothing to write
+            let writes = triggered::protected_component(&dir).is_none();
+            harness
+                .triggered_argv(call, root, writes)
+                .map(|call| (call.argv, call.dropped))
+        }
+        None => harness.argv(call).map(|argv| (argv, Vec::new())),
+    };
+    let (argv, dropped) = match built {
+        Ok(built) => built,
         Err(e) => return refused(e),
     };
+    let mut outcome = start(script, id, request, host, cancel, &dir, &argv, target);
+    outcome.record.dropped_tools = dropped;
+    outcome
+}
+
+/// Starts the harness with `argv` in `dir` and applies the output `target` (the file, and whether
+/// to append).
+#[allow(clippy::too_many_arguments)] // the parts of one run that `execute` has settled
+fn start(
+    script: &Script,
+    id: FileId,
+    request: &Request,
+    host: &Host,
+    cancel: &AtomicBool,
+    dir: &Path,
+    argv: &[String],
+    target: Option<(PathBuf, bool)>,
+) -> Outcome {
     // held until the end of the run
     let _lock = match lock(host.state_dir.as_deref(), id) {
         Ok(lock) => lock,
         Err(e) => return refused(e),
     };
-    let before = changes::snapshot(&dir, None);
+    let before = changes::snapshot(dir, None, request.triggered);
     if cancel.load(Ordering::SeqCst) {
         return Outcome::new(Status::Cancelled, None);
     }
-    let finished = match process::run(&argv, &dir, script.timeout, cancel) {
+    let finished = match process::run(argv, dir, script.timeout, cancel) {
         Ok(finished) => finished,
         Err(e) => return Outcome::new(Status::Failed, Some(e)),
     };
@@ -399,17 +470,61 @@ fn execute(
     outcome.stderr = String::from_utf8_lossy(&finished.stderr).into_owned();
     outcome.record.exit_code = exit_code;
     outcome.record.text = String::from_utf8_lossy(&finished.stdout).into_owned();
-    if status == Status::Ok
+    if request.triggered {
+        judge(&mut outcome, &finished.stdout);
+    }
+    if outcome.record.status == Status::Ok
         && let Some((file, append)) = target
-        && let Err(e) = output::write(&dir, &file, outcome.record.text.as_bytes(), append)
     {
-        outcome.record.status = Status::Error;
-        outcome.reason = Some(e.clone());
-        outcome.record.output_error = Some(e);
+        // asked again: the run may have changed where the path leads
+        let allowed = if request.triggered {
+            triggered::check_output(&file)
+        } else {
+            Ok(())
+        };
+        let text = outcome.record.text.as_bytes();
+        if let Err(e) = allowed.and_then(|()| output::write(dir, &file, text, append)) {
+            outcome.record.status = Status::Error;
+            outcome.reason = Some(e.clone());
+            outcome.record.output_error = Some(e);
+        }
     }
     outcome.record.changed_files = before.and_then(|before| {
-        let after = changes::snapshot(&dir, Some(&before))?;
+        let after = changes::snapshot(dir, Some(&before), request.triggered)?;
         Some(before.changed(&after))
     });
     outcome
+}
+
+/// Reads the result of a triggered call: the answer becomes the text, and a run that failed, asks
+/// for a decision or had a tool call denied is an `error`. A run that timed out or was cancelled
+/// stays as it is.
+fn judge(outcome: &mut Outcome, stdout: &[u8]) {
+    if !matches!(outcome.record.status, Status::Ok | Status::Error) {
+        return;
+    }
+    let report = match triggered::report(stdout) {
+        Ok(report) => report,
+        Err(e) => {
+            outcome.record.status = Status::Error;
+            outcome.reason.get_or_insert(e);
+            return;
+        }
+    };
+    outcome.blocked = if triggered::needs_decision(&report.text) {
+        Some(Blocked::NeedsDecision)
+    } else {
+        (!report.denied.is_empty()).then_some(Blocked::Denied(report.denied))
+    };
+    outcome.record.text = report.text;
+    let reason = match &outcome.blocked {
+        Some(Blocked::NeedsDecision) => "needs-decision".to_owned(),
+        Some(Blocked::Denied(tools)) => format!("denied tool: {}", tools.join(", ")),
+        None if report.failed && outcome.record.status == Status::Ok => {
+            "the harness reports an error".to_owned()
+        }
+        None => return,
+    };
+    outcome.record.status = Status::Error;
+    outcome.reason = Some(reason);
 }
