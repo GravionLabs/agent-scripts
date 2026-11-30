@@ -22,8 +22,8 @@
   osvVulnerabilityAlerts: true,
   packageRules: [
     {
-      // The GravionLabs/ci workflows and actions stay pinned to a commit SHA with the version as a comment
-      // (`@<sha> # v1.19.0`); Renovate updates the SHA and the comment together. No major bump: a person decides.
+      // The GravionLabs/ci workflows and actions follow the moving major tag `@v1` (the shared preset pins no
+      // digest for them). No major bump: a person decides.
       matchManagers: ["github-actions"],
       matchPackageNames: ["GravionLabs/ci", "GravionLabs/ci/**"],
       matchUpdateTypes: ["major"],
