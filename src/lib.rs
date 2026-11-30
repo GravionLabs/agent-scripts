@@ -6,12 +6,14 @@
 //! - [`dir`]: loads script files and lists the project and user scripts.
 //! - [`harness`]: the harness definitions and the argv of a call.
 //! - [`run`](mod@run): runs a script with its harness in print mode.
+//! - [`triggered`]: the limits of a run a host starts without a user action.
 
 pub mod dir;
 pub mod expand;
 pub mod format;
 pub mod harness;
 pub mod run;
+pub mod triggered;
 
 mod changes;
 mod events;

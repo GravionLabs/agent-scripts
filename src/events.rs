@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::changes;
 use crate::format::Script;
-use crate::run::Status;
+use crate::run::{Blocked, Outcome, Status};
 
 /// The id of the one task of a run.
 const TASK: &str = "script";
@@ -173,8 +173,10 @@ impl Events {
         Some(events)
     }
 
-    /// Writes the end of the task and of the run; returns the warning of the run's events.
-    pub(crate) fn finish(mut self, status: Status) -> Option<String> {
+    /// Writes the end of the task and of the run; returns the warning of the run's events. The
+    /// tools a triggered run dropped are named on both ends.
+    pub(crate) fn finish(mut self, ended: &Outcome) -> Option<String> {
+        let status = ended.record.status;
         let (outcome, reason, tone) = match status {
             Status::Ok => ("succeeded", "done", "success"),
             Status::Cancelled => ("cancelled", status.as_str(), "warning"),
@@ -182,7 +184,29 @@ impl Events {
                 ("failed", status.as_str(), "danger")
             }
         };
-        let end = json!({ "outcome": outcome, "reason": reason });
+        let mut end = json!({ "outcome": outcome, "reason": reason });
+        match &ended.blocked {
+            Some(Blocked::NeedsDecision) => end["reason"] = json!("needs-decision"),
+            Some(Blocked::Denied(tools)) => {
+                end["reason"] = json!("tool-denied");
+                end["text"] = json!(format!("denied tool: {}", tools.join(", ")));
+            }
+            None => {}
+        }
+        let dropped = &ended.record.dropped_tools;
+        if !dropped.is_empty() {
+            // a line has at most 16384 bytes
+            let mut room = 4096;
+            let named: Vec<&String> = dropped
+                .iter()
+                .take_while(|tool| {
+                    let fits = tool.len() < room;
+                    room = room.saturating_sub(tool.len() + 1);
+                    fits
+                })
+                .collect();
+            end["agent-scripts.droppedTools"] = json!(named);
+        }
         let mut task = end.clone();
         task["task"] = json!(TASK);
         self.write("task.finished", tone, task);
@@ -253,7 +277,8 @@ mod tests {
         };
         events.write("progress", "info", json!({}));
         assert!(events.file.is_none());
-        let warning = events.finish(Status::Ok).expect("a warning");
+        let ended = Outcome::new(Status::Ok, None);
+        let warning = events.finish(&ended).expect("a warning");
         assert!(warning.contains("r.jsonl"), "{warning}");
         assert_eq!(fs::read_to_string(path).unwrap(), "");
     }

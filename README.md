@@ -76,8 +76,9 @@ agent-scripts run .agents/scripts/summarize-file.md --file notes/a.md --input au
 | `--json`                 | print the result record instead of the text                            |
 | `--expect-sha256 <hash>` | refuse the script unless the SHA-256 of its content is this hex value |
 | `--no-events`            | write no agent-events run (see [Events](#events))                     |
+| `--triggered`            | run with the limits of a run nobody watches (see [Triggered runs](#triggered-runs)) |
 
-The record is `{ status, exitCode?, durationMs, text, changedFiles?, outputError? }`. `changedFiles` (in a git working tree) are the paths, relative to the repository root, that are modified or untracked at the end and whose content differs from the start; another process in the same tree shows there too. Changes inside submodules are not listed, and the key is absent when the run changed the git configuration (`git status` could start a program it names); the runner's own git calls fetch nothing.
+The record is `{ status, exitCode?, durationMs, text, changedFiles?, outputError?, droppedTools? }`. `changedFiles` (in a git working tree) are the paths, relative to the repository root, that are modified or untracked at the end and whose content differs from the start; another process in the same tree shows there too. Changes inside submodules are not listed, and the key is absent when the run changed the git configuration (`git status` could start a program it names); the runner's own git calls fetch nothing.
 
 | Exit code | Status      | Meaning                                                                         |
 | --------- | ----------- | ------------------------------------------------------------------------------- |
@@ -98,6 +99,32 @@ SIGHUP and SIGQUIT cancel a run too (exit codes 129 and 131), unless they are ig
 - **Output:** `file` writes a new file and never overwrites; `append` appends. Both stay inside the directory of the run, also through symlinks, and write only after an `ok` run. `append` refuses a target with more than one hard link, wherever the other names are: the run ends `error` and nothing is written. `replace` is left to a host application; the command line refuses it.
 - **Limits of the system:** the prompt is one argument of the harness, so the system may refuse a long one (Linux: 128 KiB; Windows: 32 767 characters for the whole command line). On Windows the harness must be an `.exe`; a `.cmd` file needs a shell.
 
+### Triggered runs
+
+`run --triggered` (a library host sets `Request::triggered`) is for a run that nobody started and nobody watches, such as a scheduled one ([ADR 0020](https://github.com/GravionLabs/poimen/blob/release/next/docs/adr/0020-triggered-runs-of-agent-scripts.md) of poimen). The runner enforces these limits, or refuses the run; it never falls back to the limits of a manual run. Without the flag a run is as described above.
+
+- **Harness:** only a definition with a list of tools for triggered runs can run: the built-in `claude`, at version 2.1.259 or later (an older one rejects the flags, so the run is an `error`). `copilot` is refused until its tool names are verified. A definition in `config.json` has no such list, so a script of a replaced `claude` is refused.
+- **Tools:** the agent gets the tools of the script that are on the list, for `claude` `Read`, `Grep`, `Glob`, `Edit` and `Write`. A trigger never adds one. Shell, subagents, MCP and network tools are dropped, and so is every rule the runner cannot prove to stay inside `{dir}`: a scope must be a relative path or glob without `..` (`Edit(docs/**)`), or the same below `{dir}`; `Grep` and `Glob` take no scope. A scope limits writing; reading is open in all of `{dir}`. `Edit` rules cover `Write`, so the write scopes of a script count for both. The dropped entries are in `droppedTools` of the record, on standard error and in the events.
+- **Directory:** `{dir}` is used with its symlinks resolved, and the file tools stay inside it. A run is refused when the directory is the home directory or contains it, when it contains or lies in the configuration of poimen, the runner or `claude`, or when its path cannot be written into a permission rule (`*`, `?`, `[`, `]`, `{`, `}`, a backslash on Unix, a Windows network path).
+- **Never written:** at any depth and in any case, a path with a component `.git`, `.agents`, `.claude`, `.poimen`, `.vscode`, `.github`, `.husky`, `.envrc`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. This holds for the agent and for the `path` of the output targets `file` and `append`. In a directory whose own path has such a component the writing tools are dropped.
+- **No settings:** `claude` gets `--restricted --safe-mode --setting-sources "" --strict-mcp-config` with an empty MCP config, `--permission-mode dontAsk --permission-prompts none` and the permission rules of the runner: no hooks, plugins, skills, memory files (also no `CLAUDE.md`), allow rules, additional directories or MCP servers of the user or the repository. Your login is used. Settings managed by an administrator still apply.
+- **git:** for `changedFiles`, `git status` starts no hook, file system monitor or filter of any git configuration.
+- **A run cannot ask:** the runner adds an instruction to the prompt to end with a line that starts with `NEEDS-DECISION:` when a decision is needed. Such a last line, a tool call that `claude` reports as denied, or an answer that does not say whether one was denied ends the run as `error` (exit code 4), and the output target is not applied. Files already written inside `{dir}` stay. `text` is the answer, not the JSON of `claude`.
+
+The limits keep an injected agent inside `{dir}`; they do not make what it writes safe. Review `changedFiles` before you build or run the changed files.
+
+| Outcome of a triggered run                                       | Status      | Exit code | Reason on standard error        |
+| ---------------------------------------------------------------- | ----------- | --------- | ------------------------------- |
+| the run succeeded and the output target was applied              | `ok`        | 0         | none                            |
+| missing required input                                           | `refused`   | 2         | the input                       |
+| `claude` could not be started                                    | `failed`    | 3         | why                             |
+| the answer asks for a decision                                   | `error`     | 4         | `needs-decision`                |
+| a tool call was denied                                           | `error`     | 4         | `denied tool: <names>`          |
+| `claude` failed or gave no result, or the output target failed   | `error`     | 4         | why                             |
+| the `timeout` of the script passed                               | `timeout`   | 5         | the timeout                     |
+| a harness, directory or output path that a triggered run refuses | `refused`   | 6         | why                             |
+| SIGINT, SIGTERM                                                  | `cancelled` | 130, 143  | none                            |
+
 The command line checks no trust: it runs the file you name. A host that starts the scripts of a repository passes `--expect-sha256`.
 
 ### Events
@@ -114,6 +141,8 @@ A run inside a git working tree writes one run in the [agent-events](https://git
 | `cancelled` | `cancelled` | `cancelled` |
 
 A run that is refused before the script is read (an unknown or invalid script, another SHA-256) has no events.
+
+A [triggered run](#triggered-runs) that needs a decision ends with the reason `needs-decision`, one with a denied tool call with `tool-denied` and the tools in `text`. The tool entries it dropped are in `agent-scripts.droppedTools` of `task.finished` and `run.finished` (a very long list is cut).
 
 The environment variable `AGENT_EVENTS_DIR` (an absolute path) replaces the directory inside a git working tree; outside one nothing is written with it either. The runner deletes no old run files.
 
@@ -138,7 +167,7 @@ The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z
 }
 ```
 
-A definition without `toolsArgs` or `isolateArgs` runs no script. `command` starts with a program name of the `PATH` or an absolute path. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
+A definition without `toolsArgs` or `isolateArgs` runs no script. A definition of the file has no list of tools for [triggered runs](#triggered-runs). `command` starts with a program name of the `PATH` or an absolute path. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
 
 ## Install
 
