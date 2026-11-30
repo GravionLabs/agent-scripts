@@ -4,5 +4,5 @@ rules:
   unpinned-uses:
     config:
       policies:
-        'GravionLabs/ci/*': ref-pin
-        '*': hash-pin
+        "GravionLabs/ci/*": ref-pin
+        "*": hash-pin
