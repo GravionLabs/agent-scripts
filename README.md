@@ -48,6 +48,16 @@ Summarize {file} for {audience} in five bullet points.
 
 The JSON schema of the frontmatter is [`schema/agent-script.schema.json`](schema/agent-script.schema.json); the checks it cannot express (body, file name, directory, path, the `2h` limit) are the parser's.
 
+### GitHub Agentic Workflows
+
+A GitHub Agentic Workflow file (gh-aw, `.github/workflows/<name>.md`) is read as a script too, as GravionLabs/poimen ADR 0038 maps it (module `gh_aw`). Every `*.md` of a `.github/workflows` directory is read this way; `list` shows those with gh-aw frontmatter (a mapping with `on`) as `project (gh-aw)` and skips other Markdown.
+
+- `engine` (or `engine.id`) is the harness, `copilot` without one; `engine.model` the model; `engine.max-turns` a turn limit (a harness without `maxTurnsArgs` refuses the run); `timeout-minutes` the timeout; `on.workflow_dispatch.inputs` the inputs (optional unless `required: true`, as on GitHub); the file name the name.
+- `tools`: `bash` (a list of commands, empty for gh-aw's default commands, `true` or `*` for any), `edit`, `web-fetch`, `web-search` and the `toolsets` of `github` become the tools of the harness; `github` maps to `gh` commands that only read (`gh issue view`, `gh pr diff`, ...). A tool without an equivalent for the engine is refused.
+- Refused, naming the key: `steps`, `post-steps`, `jobs`, `container`, `services`, `mcp-servers`, the `custom` engine and `engine.command`, `args`, `env`, `config`, `steps`, and `imports` and `skills` that are local or not pinned to a commit SHA. A pinned one is kept with a warning; the runner does not fetch it.
+- `network`, `permissions` and `runs-on` give a warning that says why they have no effect locally; `on` and `safe-outputs` are kept as read and not acted on; any other key gives a warning.
+- In the body `${{ inputs.x }}` is the input, and `${{ github.event.issue.number }}`, `title`, `body`, `html_url` (and the same of `pull_request`), `${{ github.repository }}`, `repository_owner`, `actor`, `event_name` and `${{ needs.activation.outputs.text }}` come from the issue or pull request the host gives the run (`Request::event`); without one the run is refused. `${{ secrets.* }}`, `${{ env.* }}`, `${{ steps.* }}` and any other expression make the file invalid.
+
 ## Use
 
 ```sh
@@ -55,7 +65,7 @@ agent-scripts validate .agents/scripts/summarize-file.md   # exit code 0, or 2 w
 agent-scripts list [<dir>]                                 # name, source, harness, valid or the reason
 ```
 
-`list` shows the project scripts (`.agents/scripts/*.md` in the root of the repository that holds `<dir>`, default the current directory) and the user scripts (`agent-scripts/scripts/*.md` in the user config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). A project script replaces the user script of the same name.
+`list` shows the project scripts (`.agents/scripts/*.md` and the gh-aw workflows of `.github/workflows/*.md` in the root of the repository that holds `<dir>`, default the current directory) and the user scripts (`agent-scripts/scripts/*.md` in the user config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). A project script replaces the user script of the same name.
 
 ## Run
 
@@ -161,6 +171,7 @@ The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z
       "toolsArgs": ["--tools", "{tools}"],
       "allowToolArgs": ["--allowedTools", "{tool}"],
       "isolateArgs": ["--setting-sources", "user", "--strict-mcp-config"],
+      "maxTurnsArgs": ["--max-turns", "{turns}"],
       "printArgs": ["-p", "{prompt}"]
     }
   }

@@ -1,6 +1,11 @@
 //! The variables of a prompt (ADR 0019 "Inputs"): the built-ins `{file}`, `{selection}` and `{dir}`
 //! and the declared inputs. `{{` and `}}` are literal braces. The expansion is one pass over the
 //! template, so a value that contains `{x}` stays as it is.
+//!
+//! A gh-aw file ([`crate::gh_aw`]) is read into the same template: its `${{ inputs.x }}` becomes
+//! `{inputs.x}`, and its `${{ github.* }}` expressions become placeholders of the same name, filled
+//! from the [`Event`] the host gives. `secrets.*`, `env.*` and `steps.*` are refused: a local run
+//! has no such context.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,6 +17,72 @@ pub const BUILTINS: [&str; 3] = ["file", "selection", "dir"];
 /// The most bytes of an expanded prompt.
 pub const MAX_PROMPT_BYTES: usize = 256 * 1024;
 
+/// The `github.*` expressions a gh-aw file may use; they are filled from the [`Event`].
+pub const EVENT_EXPRESSIONS: [&str; 13] = [
+    "github.event.issue.number",
+    "github.event.issue.title",
+    "github.event.issue.body",
+    "github.event.issue.html_url",
+    "github.event.pull_request.number",
+    "github.event.pull_request.title",
+    "github.event.pull_request.body",
+    "github.event.pull_request.html_url",
+    "github.repository",
+    "github.repository_owner",
+    "github.actor",
+    "github.event_name",
+    // the title and the body of the issue or pull request, as gh-aw computes it
+    "needs.activation.outputs.text",
+];
+
+/// The contexts a local run never has.
+pub const REFUSED_CONTEXTS: [&str; 3] = ["secrets", "env", "steps"];
+
+/// Whether a placeholder or an expression reads a context of [`REFUSED_CONTEXTS`].
+pub fn is_refused(name: &str) -> bool {
+    let context = name.split('.').next().unwrap_or(name);
+    REFUSED_CONTEXTS.contains(&context)
+}
+
+/// Whether the event context is an issue or a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Issue,
+    PullRequest,
+}
+
+impl EventKind {
+    fn context(self) -> &'static str {
+        match self {
+            EventKind::Issue => "issue",
+            EventKind::PullRequest => "pull_request",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            EventKind::Issue => "an issue",
+            EventKind::PullRequest => "a pull request",
+        }
+    }
+}
+
+/// The issue or pull request a host runs a gh-aw file for: the source of its `${{ github.* }}`
+/// values. The runner never makes one up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub kind: EventKind,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    /// The web URL of the issue or pull request.
+    pub url: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// The login of the user the run acts for.
+    pub actor: String,
+}
+
 /// What the host gives a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Values {
@@ -20,6 +91,52 @@ pub struct Values {
     pub dir: Option<String>,
     /// The inputs by name. Names the script does not declare are ignored.
     pub inputs: BTreeMap<String, String>,
+    /// The issue or pull request of the run, for `${{ github.* }}` (gh-aw).
+    pub event: Option<Event>,
+}
+
+/// The value of the `github.*` expression `name` in `event`; `None` when `name` is not one of
+/// [`EVENT_EXPRESSIONS`].
+fn event_value(name: &str, event: Option<&Event>) -> Option<Result<String, ExpandError>> {
+    if !EVENT_EXPRESSIONS.contains(&name) {
+        return None;
+    }
+    let Some(event) = event else {
+        return Some(Err(ExpandError::NoEvent(name.to_owned())));
+    };
+    let value = match name {
+        "github.repository" => event.repository.clone(),
+        "github.repository_owner" => event
+            .repository
+            .split_once('/')
+            .map_or(event.repository.as_str(), |(owner, _)| owner)
+            .to_owned(),
+        "github.actor" => event.actor.clone(),
+        "github.event_name" => match event.kind {
+            EventKind::Issue => "issues".to_owned(),
+            EventKind::PullRequest => "pull_request".to_owned(),
+        },
+        "needs.activation.outputs.text" => format!("{}\n\n{}", event.title, event.body),
+        _ => {
+            let field = name
+                .strip_prefix("github.event.")
+                .and_then(|rest| rest.strip_prefix(event.kind.context()))
+                .and_then(|rest| rest.strip_prefix('.'));
+            match field {
+                Some("number") => event.number.to_string(),
+                Some("title") => event.title.clone(),
+                Some("body") => event.body.clone(),
+                Some("html_url") => event.url.clone(),
+                _ => {
+                    return Some(Err(ExpandError::NotInEvent {
+                        expression: name.to_owned(),
+                        event: event.kind,
+                    }));
+                }
+            }
+        }
+    };
+    Some(Ok(value))
 }
 
 /// Why a template cannot be expanded.
@@ -33,6 +150,15 @@ pub enum ExpandError {
     UnknownPlaceholder(String),
     /// The result is over [`MAX_PROMPT_BYTES`].
     TooLarge,
+    /// A `${{ github.* }}` expression, and the host gave no issue or pull request.
+    NoEvent(String),
+    /// A `${{ github.* }}` expression of the other kind of event (an issue value for a pull request).
+    NotInEvent {
+        expression: String,
+        event: EventKind,
+    },
+    /// A `${{ secrets.* }}`, `${{ env.* }}` or `${{ steps.* }}` expression.
+    Refused(String),
 }
 
 impl fmt::Display for ExpandError {
@@ -45,6 +171,20 @@ impl fmt::Display for ExpandError {
                 f,
                 "the expanded prompt is over {} KiB",
                 MAX_PROMPT_BYTES / 1024
+            ),
+            Self::NoEvent(n) => write!(
+                f,
+                "${{{{ {n} }}}} needs the issue or pull request of the run, and none was given"
+            ),
+            Self::NotInEvent { expression, event } => write!(
+                f,
+                "${{{{ {expression} }}}} has no value: the run is for {}",
+                event.noun()
+            ),
+            Self::Refused(n) => write!(
+                f,
+                "${{{{ {n} }}}} is refused: a local run has no {} context",
+                n.split('.').next().unwrap_or(n)
             ),
         }
     }
@@ -113,6 +253,7 @@ pub fn expand(
         resolved.insert(name.as_str(), value);
     }
     let mut out = String::new();
+    let mut filled;
     for part in parts(template) {
         let text = match part {
             Part::Text(text) => text,
@@ -123,14 +264,22 @@ pub fn expand(
                     "dir" => Some(&values.dir),
                     _ => None,
                 };
-                match builtin {
-                    Some(value) => value
+                if let Some(value) = builtin {
+                    value
                         .as_deref()
-                        .ok_or_else(|| ExpandError::MissingBuiltin(name.to_owned()))?,
-                    None => resolved
-                        .get(name)
+                        .ok_or_else(|| ExpandError::MissingBuiltin(name.to_owned()))?
+                } else if is_refused(name) {
+                    return Err(ExpandError::Refused(name.to_owned()));
+                } else if let Some(value) = event_value(name, values.event.as_ref()) {
+                    filled = value?;
+                    &filled
+                } else {
+                    // `{inputs.x}` of a gh-aw file; an agent-script input has no `.` in its name
+                    let input = name.strip_prefix("inputs.").unwrap_or(name);
+                    resolved
+                        .get(input)
                         .copied()
-                        .ok_or_else(|| ExpandError::UnknownPlaceholder(name.to_owned()))?,
+                        .ok_or_else(|| ExpandError::UnknownPlaceholder(name.to_owned()))?
                 }
             }
         };
