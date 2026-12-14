@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use agent_scripts::dir::{self, Entry, Loaded};
-use agent_scripts::format::Issue;
+use agent_scripts::format::{Issue, Kind};
 use agent_scripts::run::{self, Host, Request, Status};
 use clap::{Args, Parser, Subcommand};
 
@@ -148,8 +148,8 @@ fn list(start: &Path) -> ExitCode {
     if !start.is_dir() {
         return fail(format!("{}: not a directory", start.display()));
     }
-    let project = dir::project_root(start).join(dir::PROJECT_SCRIPTS);
-    let entries = match dir::list(Some(&project), dir::user_scripts_dir().as_deref()) {
+    let root = dir::project_root(start);
+    let entries = match dir::list_root(Some(&root), dir::user_scripts_dir().as_deref()) {
         Ok(entries) => entries,
         Err(e) => return fail(e.to_string()),
     };
@@ -173,7 +173,11 @@ fn print_table(entries: &[Entry]) {
                     )
                 }
             };
-            [e.name(), e.source.as_str(), &harness, &state].map(clean)
+            let source = match e.kind {
+                Kind::GhAw => format!("{} (gh-aw)", e.source.as_str()),
+                Kind::AgentScript => e.source.as_str().to_owned(),
+            };
+            [e.name(), &source, &harness, &state].map(clean)
         })
         .collect();
     let width = |col: usize| {
@@ -269,6 +273,7 @@ fn run_script(args: RunArgs) -> ExitCode {
         inputs: args.inputs.into_iter().collect(),
         expect_sha256: args.expect_sha256,
         triggered: args.triggered,
+        event: None,
     };
     let cancel = match on_signals() {
         Ok(cancel) => cancel,
