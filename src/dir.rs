@@ -1,12 +1,16 @@
 //! Script files on disk (ADR 0019 "Storage and trust"): the project scripts of
-//! `.agents/scripts/*.md`, the user scripts of `scripts/*.md` in the user config directory, and
-//! the merge of the two.
+//! `.agents/scripts/*.md`, the gh-aw workflows of `.github/workflows/*.md` (poimen ADR 0038), the
+//! user scripts of `scripts/*.md` in the user config directory, and the merge of them.
+//!
+//! A file is read by its place: a `*.md` of a `.github/workflows` directory is a gh-aw file
+//! ([`crate::gh_aw`]), any other an agent script ([`crate::format`]).
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::format::{self, Invalid, Issue, Script};
+use crate::format::{self, Invalid, Issue, Kind, Script};
+use crate::gh_aw;
 
 /// Replaces the user config directory of the runner (an absolute path).
 pub const CONFIG_DIR_VAR: &str = "AGENT_SCRIPTS_CONFIG_DIR";
@@ -14,6 +18,8 @@ pub const CONFIG_DIR_VAR: &str = "AGENT_SCRIPTS_CONFIG_DIR";
 pub const STATE_DIR_VAR: &str = "AGENT_SCRIPTS_STATE_DIR";
 /// The project scripts, relative to the repository root.
 pub const PROJECT_SCRIPTS: &str = ".agents/scripts";
+/// The gh-aw workflows, relative to the repository root.
+pub const GH_AW_WORKFLOWS: &str = ".github/workflows";
 
 /// A loaded script file: valid, or invalid with the reasons.
 pub type Loaded = Result<Script, Box<Invalid>>;
@@ -37,6 +43,8 @@ impl Source {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub source: Source,
+    /// [`Kind::GhAw`] for a file of `.github/workflows`, also when it is invalid.
+    pub kind: Kind,
     pub script: Loaded,
 }
 
@@ -119,6 +127,7 @@ fn check_one(file: &Path, bytes: io::Result<Vec<u8>>) -> Loaded {
         String::from_utf8(b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error()))
     });
     match text {
+        Ok(text) if gh_aw::is_workflow_path(file) => gh_aw::parse(file, &text),
         Ok(text) => format::parse(file, &text),
         Err(e) => Err(Box::new(Invalid {
             file: file.to_owned(),
@@ -131,7 +140,8 @@ fn check_one(file: &Path, bytes: io::Result<Vec<u8>>) -> Loaded {
     }
 }
 
-/// The `*.md` files of `dir`, one level, sorted; empty when `dir` does not exist.
+/// The `*.md` files of `dir`, one level, sorted; empty when `dir` does not exist. In a
+/// `.github/workflows` directory only the files with gh-aw frontmatter.
 fn script_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -141,12 +151,23 @@ fn script_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        if path.extension().is_some_and(|x| x == "md") && path.is_file() {
+        if path.extension().is_some_and(|x| x == "md")
+            && path.is_file()
+            && (!gh_aw::is_workflow_path(&path) || is_gh_aw_file(&path))
+        {
             files.push(path);
         }
     }
     files.sort();
     Ok(files)
+}
+
+/// Whether the file of `.github/workflows` is a gh-aw file; one that cannot be read is listed, so
+/// its error shows.
+fn is_gh_aw_file(file: &Path) -> bool {
+    std::fs::read(file).map_or(true, |bytes| {
+        String::from_utf8(bytes).map_or(true, |text| gh_aw::is_workflow(&text))
+    })
 }
 
 /// Makes every script invalid whose name another file of the same directory has too.
@@ -238,19 +259,87 @@ fn in_directory(file: &Path, loaded: Loaded) -> io::Result<Loaded> {
 /// The scripts of both directories, sorted by name. A project script replaces the user script of
 /// the same name, also when it is invalid: it never falls back to another prompt.
 pub fn list(project: Option<&Path>, user: Option<&Path>) -> io::Result<Vec<Entry>> {
-    let entries = |dir: Option<&Path>, source| -> io::Result<Vec<Entry>> {
-        let Some(dir) = dir else {
-            return Ok(Vec::new());
+    merge(
+        entries(project, Source::Project)?,
+        entries(user, Source::User)?,
+    )
+}
+
+/// As [`list`], for the project of the repository root `root`: its agent scripts of
+/// [`PROJECT_SCRIPTS`] and its gh-aw workflows of [`GH_AW_WORKFLOWS`], each workflow marked
+/// [`Kind::GhAw`]. A name that both have is invalid in both.
+pub fn list_root(root: Option<&Path>, user: Option<&Path>) -> io::Result<Vec<Entry>> {
+    let mut project = Vec::new();
+    if let Some(root) = root {
+        let scripts = entries(Some(&root.join(PROJECT_SCRIPTS)), Source::Project)?;
+        let workflows = entries(Some(&root.join(GH_AW_WORKFLOWS)), Source::Project)?;
+        let clash = |e: &Entry, others: &[Entry]| {
+            own_name(&e.script)
+                .is_some_and(|n| others.iter().any(|o| own_name(&o.script) == Some(n)))
         };
-        let scripts =
-            scan(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
-        Ok(scripts
-            .into_iter()
-            .map(|script| Entry { source, script })
-            .collect())
+        let reason = |e: &Entry| {
+            Issue::new(
+                "name",
+                format!(
+                    "{:?} is used by a script of {PROJECT_SCRIPTS} and a workflow of {GH_AW_WORKFLOWS}",
+                    e.name()
+                ),
+            )
+        };
+        let mark = |list: &[Entry], others: &[Entry]| -> Vec<Entry> {
+            list.iter()
+                .cloned()
+                .map(|mut e| {
+                    if clash(&e, others) {
+                        let error = reason(&e);
+                        e.script = Err(match e.script {
+                            Ok(script) => Box::new(script.into_invalid(error)),
+                            Err(mut invalid) => {
+                                invalid.errors.push(error);
+                                invalid
+                            }
+                        });
+                    }
+                    e
+                })
+                .collect()
+        };
+        project = mark(&scripts, &workflows);
+        project.append(&mut mark(&workflows, &scripts));
+    }
+    merge(project, entries(user, Source::User)?)
+}
+
+/// The entries of the scripts of `dir`.
+fn entries(dir: Option<&Path>, source: Source) -> io::Result<Vec<Entry>> {
+    let Some(dir) = dir else {
+        return Ok(Vec::new());
     };
-    let mut out = entries(project, Source::Project)?;
-    let mut users = entries(user, Source::User)?;
+    let scripts =
+        scan(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
+    Ok(scripts
+        .into_iter()
+        .map(|script| {
+            let file = match &script {
+                Ok(s) => &s.file,
+                Err(i) => &i.file,
+            };
+            let kind = if gh_aw::is_workflow_path(file) {
+                Kind::GhAw
+            } else {
+                Kind::AgentScript
+            };
+            Entry {
+                source,
+                kind,
+                script,
+            }
+        })
+        .collect())
+}
+
+/// The project entries and the user entries a project entry does not replace, sorted by name.
+fn merge(mut out: Vec<Entry>, mut users: Vec<Entry>) -> io::Result<Vec<Entry>> {
     users.retain(|u| !out.iter().any(|p| p.name() == u.name()));
     out.append(&mut users);
     out.sort_by(|a, b| a.name().cmp(b.name()));

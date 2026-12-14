@@ -79,11 +79,32 @@ pub struct Output {
     pub extra: Mapping,
 }
 
+/// The format a script was read from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// An agent script of this crate ([`parse`]).
+    #[default]
+    AgentScript,
+    /// A GitHub Agentic Workflow file of `.github/workflows/` ([`crate::gh_aw::parse`]).
+    GhAw,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::AgentScript => "agent-script",
+            Kind::GhAw => "gh-aw",
+        }
+    }
+}
+
 /// A valid script.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script {
     /// The file it was read from.
     pub file: PathBuf,
+    /// The format of the file.
+    pub kind: Kind,
     pub name: String,
     pub description: Option<String>,
     pub harness: String,
@@ -92,6 +113,9 @@ pub struct Script {
     pub inputs: BTreeMap<String, Input>,
     pub output: Output,
     pub timeout: Duration,
+    /// The most turns of the print-mode call; a harness without a turn limit refuses the run. Only a
+    /// gh-aw file sets it (`engine.max-turns`).
+    pub max_turns: Option<u32>,
     /// Reserved; kept as written.
     pub triggers: Vec<Value>,
     /// The body of the file, variables not yet expanded.
@@ -284,6 +308,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
     match (name, harness) {
         (Some(name), Some(harness)) if p.errors.is_empty() => Ok(Script {
             file: file.to_owned(),
+            kind: Kind::AgentScript,
             name,
             description,
             harness,
@@ -292,6 +317,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
             inputs,
             output,
             timeout,
+            max_turns: None,
             triggers,
             prompt: prompt.to_owned(),
             extra,
@@ -309,7 +335,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
 }
 
 /// The body without the blank lines around it.
-fn body_of(body: &str) -> &str {
+pub(crate) fn body_of(body: &str) -> &str {
     let mut rest = body;
     while let Some((line, tail)) = rest.split_once('\n') {
         if !line.trim().is_empty() {
@@ -320,10 +346,11 @@ fn body_of(body: &str) -> &str {
     rest.trim_end()
 }
 
-const NAME_RULE: &str = "lowercase letters, digits and `-`, not starting with `-`, at most 64";
+pub(crate) const NAME_RULE: &str =
+    "lowercase letters, digits and `-`, not starting with `-`, at most 64";
 
 /// `[a-z0-9][a-z0-9-]*`, at most [`MAX_NAME_LEN`].
-fn is_name(s: &str) -> bool {
+pub(crate) fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME_LEN
         && !s.starts_with('-')
@@ -347,7 +374,7 @@ fn plain_str(value: &Value) -> Option<&str> {
 }
 
 /// A YAML value as one short text for a reason.
-fn show(value: &Value) -> String {
+pub(crate) fn show(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),

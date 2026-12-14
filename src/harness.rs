@@ -25,6 +25,9 @@ pub struct Harness {
     pub allow_tool_args: Vec<String>,
     /// Keep the harness settings of the repository out.
     pub isolate_args: Vec<String>,
+    /// Limit the turns of the call; `{turns}` is replaced by the number. A harness without them
+    /// refuses a script with a turn limit.
+    pub max_turns_args: Vec<String>,
     /// How a triggered run is limited; a harness without it refuses one.
     pub triggered: Option<Triggered>,
 }
@@ -55,6 +58,8 @@ pub(crate) struct TriggeredArgv {
 #[derive(Debug, Clone, Copy)]
 pub struct Call<'a> {
     pub model: Option<&'a str>,
+    /// The turn limit of the script ([`crate::format::Script::max_turns`]).
+    pub max_turns: Option<u32>,
     pub tools: &'a [String],
     pub prompt: &'a str,
 }
@@ -106,6 +111,7 @@ pub fn builtins() -> Vec<Harness> {
             tools_args: strings(&["--tools", "{tools}"]),
             allow_tool_args: strings(&["--allowedTools", "{tool}"]),
             isolate_args: strings(&["--setting-sources", "user", "--strict-mcp-config"]),
+            max_turns_args: strings(&["--max-turns", "{turns}"]),
             triggered: Some(claude_triggered()),
         },
         Harness {
@@ -116,6 +122,8 @@ pub fn builtins() -> Vec<Harness> {
             tools_args: strings(&["--available-tools", "{tools}"]),
             allow_tool_args: strings(&["--allow-tool", "{tool}"]),
             isolate_args: Vec::new(),
+            // copilot has no turn limit
+            max_turns_args: Vec::new(),
             // not before its tool names are verified
             triggered: None,
         },
@@ -178,6 +186,7 @@ fn parse(id: &str, entry: &Value) -> Result<Harness, String> {
         tools_args: list("toolsArgs")?,
         allow_tool_args: list("allowToolArgs")?,
         isolate_args: list("isolateArgs")?,
+        max_turns_args: list("maxTurnsArgs")?,
         // the list of a triggered run is fixed: a config file cannot set or widen it
         triggered: None,
     })
@@ -207,6 +216,25 @@ fn expand<'a>(
 
 fn takes(template: &[String], placeholder: &str) -> bool {
     template.iter().any(|a| a.contains(placeholder))
+}
+
+/// Appends `max_turns_args` with the turn limit of the call, or refuses it.
+fn limit_turns(harness: &Harness, call: &Call<'_>, argv: &mut Vec<String>) -> Result<(), String> {
+    let Some(turns) = call.max_turns else {
+        return Ok(());
+    };
+    if !takes(&harness.max_turns_args, "{turns}") {
+        return Err(format!(
+            "the script limits the turns to {turns}, and the harness {:?} has no turn limit (maxTurnsArgs with {{turns}})",
+            harness.id
+        ));
+    }
+    argv.extend(expand(
+        &harness.max_turns_args,
+        "{turns}",
+        &turns.to_string(),
+    ));
+    Ok(())
 }
 
 impl Harness {
@@ -245,6 +273,7 @@ impl Harness {
             let model = checked("the model", model)?;
             argv.extend(expand(&self.model_args, "{model}", model));
         }
+        limit_turns(self, &call, &mut argv)?;
         let mut names: Vec<&str> = Vec::new();
         for entry in call.tools {
             checked("the tool", entry)?;
@@ -296,6 +325,7 @@ impl Harness {
             let model = checked("the model", model)?;
             argv.extend(expand(&self.model_args, "{model}", model));
         }
+        limit_turns(self, &call, &mut argv)?;
         let mut names: Vec<&str> = Vec::new();
         let mut allow: Vec<String> = Vec::new();
         let mut dropped: Vec<String> = Vec::new();
@@ -372,6 +402,7 @@ mod tests {
         let tools = strings(tools);
         h.argv(Call {
             model,
+            max_turns: None,
             tools: &tools,
             prompt,
         })
@@ -461,10 +492,41 @@ mod tests {
         let tools = strings(tools);
         h.argv(Call {
             model,
+            max_turns: None,
             tools: &tools,
             prompt: "p",
         })
         .unwrap_err()
+    }
+
+    #[test]
+    fn a_turn_limit_needs_a_harness_that_has_one() {
+        let call = |max_turns| Call {
+            model: None,
+            max_turns,
+            tools: &[],
+            prompt: "p",
+        };
+        let got = claude().argv(call(Some(5))).unwrap();
+        let at = got.iter().position(|a| a == "--max-turns").unwrap();
+        assert_eq!(got[at + 1], "5");
+        assert!(
+            !claude()
+                .argv(call(None))
+                .unwrap()
+                .contains(&"--max-turns".to_owned())
+        );
+        let triggered = claude().triggered_argv(call(Some(5)), "//w", true).unwrap();
+        assert!(triggered.argv.contains(&"--max-turns".to_owned()));
+        let mut copilot = builtins().remove(1);
+        copilot.isolate_args = strings(&["--isolated"]);
+        assert!(copilot.argv(call(None)).is_ok());
+        assert!(
+            copilot
+                .argv(call(Some(5)))
+                .unwrap_err()
+                .contains("no turn limit")
+        );
     }
 
     #[test]
@@ -551,6 +613,7 @@ mod tests {
         ]);
         let call = Call {
             model: Some("sonnet"),
+            max_turns: None,
             tools: &tools,
             prompt: "- p",
         };
@@ -607,6 +670,7 @@ mod tests {
     fn a_harness_without_a_triggered_list_has_no_triggered_call() {
         let call = Call {
             model: None,
+            max_turns: None,
             tools: &[],
             prompt: "p",
         };

@@ -62,7 +62,7 @@ jobs:
           fetch-depth: 0 # required by GitVersion
       - name: Determine version
         id: version
-        uses: GravionLabs/ci/versioning/determine-version@633aa5d6a75bb0160bdc44b7a4474473e3252fc5 # v1.19.0
+        uses: GravionLabs/ci/versioning/determine-version@v1
         with:
           # below 1.0 the repository's GitVersion.yml applies: breaking changes raise the minor version
           conventional-commits: "false"
@@ -94,7 +94,7 @@ jobs:
     steps:
       # Checks out the dispatched commit, sets the version in Cargo.toml for this build, builds --release, packs
       # the archive with its .sha256, runs the packed binary with --version and uploads both as the artifact <target>.
-      - uses: GravionLabs/ci/rust/release-binary@633aa5d6a75bb0160bdc44b7a4474473e3252fc5 # v1.19.0
+      - uses: GravionLabs/ci/rust/release-binary@v1
         with:
           version: ${{ needs.version.outputs.version }}
           package: agent-scripts
@@ -166,7 +166,7 @@ jobs:
       # Commits Cargo.toml, Cargo.lock and CHANGELOG.md to main in one [skip ci] commit, tags that commit, creates the
       # release (skipped when it exists) and closes the issues and milestones it shipped.
       - name: Create GitHub Release
-        uses: GravionLabs/ci/versioning/gh-release@633aa5d6a75bb0160bdc44b7a4474473e3252fc5 # v1.19.0
+        uses: GravionLabs/ci/versioning/gh-release@v1
         with:
           version: ${{ needs.version.outputs.version }}
           changelog-file: CHANGELOG.md

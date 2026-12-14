@@ -149,6 +149,8 @@ pub struct Request {
     /// `{selection}`.
     pub selection: Option<String>,
     pub inputs: BTreeMap<String, String>,
+    /// The issue or pull request of a gh-aw run, for its `${{ github.* }}` expressions.
+    pub event: Option<expand::Event>,
     /// Refuse a file whose content has another SHA-256 (hex).
     pub expect_sha256: Option<String>,
     /// Nobody started or watches this run (a schedule): it runs with the limits of ADR 0020, or is
@@ -213,14 +215,25 @@ fn locate(request: &Request, host: &Host) -> Result<(PathBuf, Option<String>), S
     if !is_name {
         return Ok((PathBuf::from(script), None));
     }
-    let project = dir::project_root(&request.dir).join(dir::PROJECT_SCRIPTS);
+    let root = dir::project_root(&request.dir);
     let entries =
-        dir::list(Some(&project), host.user_scripts.as_deref()).map_err(|e| e.to_string())?;
+        dir::list_root(Some(&root), host.user_scripts.as_deref()).map_err(|e| e.to_string())?;
+    let mut named = entries.into_iter().filter(|e| e.name() == script);
     // several files of one name are all invalid; the first one tells why
-    let entry = entries
-        .into_iter()
-        .find(|e| e.name() == script)
+    let entry = named
+        .next()
         .ok_or_else(|| format!("unknown script {script:?}"))?;
+    // a script and a workflow of one name: the file alone looks valid, so the name decides here
+    if let Some(other) = named.find(|e| e.kind != entry.kind) {
+        return Err(format!(
+            "{script:?} names both a script and a gh-aw workflow ({}); run one by its path",
+            match other.script {
+                Ok(s) => s.file,
+                Err(i) => i.file,
+            }
+            .display()
+        ));
+    }
     let file = match entry.script {
         Ok(s) => s.file,
         Err(i) => i.file,
@@ -357,11 +370,12 @@ fn execute(
         selection: request.selection.clone(),
         dir: dir.to_str().map(str::to_owned),
         inputs: request.inputs.clone(),
+        event: request.event.clone(),
     };
     let expanded = |template: &str| {
         expand::expand(template, &script.inputs, &values).map_err(|e| {
             let mut outcome = refused(e.to_string());
-            outcome.usage = matches!(e, ExpandError::MissingInput(_));
+            outcome.usage = matches!(e, ExpandError::MissingInput(_) | ExpandError::NoEvent(_));
             Box::new(outcome)
         })
     };
@@ -399,6 +413,7 @@ fn execute(
     };
     let call = Call {
         model: script.model.as_deref(),
+        max_turns: script.max_turns,
         tools: &script.tools,
         prompt: &prompt,
     };

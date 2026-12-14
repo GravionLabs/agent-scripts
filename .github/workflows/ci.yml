@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # cargo fmt --all --check, cargo clippy --all-targets --locked -- -D warnings, cargo test --locked
-      - uses: GravionLabs/ci/rust/ci@633aa5d6a75bb0160bdc44b7a4474473e3252fc5 # v1.19.0
+      - uses: GravionLabs/ci/rust/ci@v1
 
   # The one check to require: red when any needed job failed or was cancelled.
   ci:
