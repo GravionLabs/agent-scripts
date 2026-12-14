@@ -14,6 +14,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 - Describe agent-scripts without naming the host applications (#8)
+- Update CHANGELOG.md for v0.1.0 [skip ci]
 
 
 ### Features
