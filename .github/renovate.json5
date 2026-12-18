@@ -1,11 +1,12 @@
-// Renovate keeps the Cargo dependencies and the GitHub Actions (workflows) current: one pull request a week for every
-// non-major update and security fix, and one per major, against release/next, gated by CI, merged by a person (no
+// Renovate keeps the Cargo dependencies and the GitHub Actions (workflows) current: at most two grouped pull requests a
+// week against release/next (all non-major, all major), security fixes at once, gated by CI, merged by a person (no
 // automerge).
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   // github>GravionLabs/ci: 7 days minimum release age (security fixes exempt), actions pinned to commit SHAs.
-  // github>GravionLabs/ci:release-next: pull requests against release/next, one group "all non-major dependencies"
-  // (minor, patch, pin, digest and security fixes); no groupName here, a later rule would split that group again.
+  // github>GravionLabs/ci:release-next: pull requests against release/next, at most two groups, "all non-major
+  // dependencies" (minor, patch, pin, digest and security fixes) and "all major dependencies"; no groupName here, a
+  // later rule would split those groups again.
   extends: [
     "config:recommended",
     ":semanticCommits",
@@ -44,7 +45,7 @@
       enabled: false,
     },
     {
-      // Majors get their own pull requests, labelled, and a person decides.
+      // Majors are labelled, and a person decides.
       matchUpdateTypes: ["major"],
       addLabels: ["major"],
     },
