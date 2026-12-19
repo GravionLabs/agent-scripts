@@ -6,7 +6,7 @@
 #   issues and milestones it shipped -> the archives and SHA256SUMS are attached to the release.
 #
 # The archives are built before the tag is written, so a failed build leaves no tag and no release behind.
-# Archives: agent-scripts-<version>-<target>.tar.gz (.zip on Windows), each with the binary, README.md and LICENSE.
+# Archives: agent-scripts-<version>-<target>.tar.gz (.zip on Windows), each with the binary, README.md, LICENSE-MIT and LICENSE-APACHE.
 #
 # The release job refuses, before it writes anything, when main is no longer the dispatched commit: gh-release checks
 # out the tip of main, so the tag would describe other code than the archives. Dispatch the release again then.
@@ -101,7 +101,7 @@ jobs:
           binary: agent-scripts
           target: ${{ matrix.target }}
           archive-name: agent-scripts-${{ needs.version.outputs.version }}-${{ matrix.target }}
-          extra-files: README.md LICENSE
+          extra-files: README.md LICENSE-MIT LICENSE-APACHE
 
   checksums:
     name: SHA256SUMS
