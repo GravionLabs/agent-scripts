@@ -883,3 +883,83 @@ fn a_host_brings_definitions_applies_replace_and_cancels() {
     let outcome = agent_scripts::run::run(&request, &host, &Default::default());
     assert_eq!(outcome.record.status, Status::Refused);
 }
+
+/// Puts the fake harness into `bin` under `name`.
+fn install(s: &Setup, name: &str) {
+    let file = s.path("bin").join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    });
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(FAKE, file).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(FAKE, file).map(|_| ()).unwrap();
+}
+
+/// Runs a script whose harness is `command`, with `path` as the `PATH` of the request.
+fn run_on(s: &Setup, command: Vec<String>, path: Option<PathBuf>) -> agent_scripts::run::Outcome {
+    let harness = Harness {
+        id: "fake".into(),
+        command,
+        print_args: vec!["{prompt}".into()],
+        tools_args: vec!["--host={tools}".into()],
+        isolate_args: vec!["--isolate".into()],
+        ..Harness::default()
+    };
+    let host = Host {
+        harnesses: vec![harness],
+        state_dir: Some(s.path("state")),
+        ..Host::default()
+    };
+    let request = Request {
+        script: s.script("", "p").display().to_string(),
+        dir: s.path("work"),
+        path: path.map(Into::into),
+        ..Request::default()
+    };
+    agent_scripts::run::run(&request, &host, &Default::default())
+}
+
+#[test]
+fn the_path_of_a_request_finds_the_harness_and_is_its_path() {
+    let s = Setup::new();
+    install(&s, "harness-on-path");
+    let command = |name: &str| {
+        vec![
+            name.to_owned(),
+            format!("FAKE_PATH={}", s.path("seen").display()),
+        ]
+    };
+
+    let outcome = run_on(&s, command("harness-on-path"), Some(s.path("bin")));
+    assert_eq!(outcome.record.status, Status::Ok, "{:?}", outcome.reason);
+    assert_eq!(PathBuf::from(s.read("seen")), s.path("bin"));
+
+    // without it the process `PATH` decides, which has no such harness
+    let outcome = run_on(&s, command("harness-on-path"), None);
+    assert_eq!(outcome.record.status, Status::Failed);
+    assert!(outcome.reason.unwrap().contains("was not found"));
+
+    // and the harness inherits it
+    let outcome = run_on(&s, command(FAKE), None);
+    assert_eq!(outcome.record.status, Status::Ok, "{:?}", outcome.reason);
+    assert_eq!(
+        s.read("seen"),
+        std::env::var("PATH").expect("a PATH of the tests")
+    );
+}
+
+#[test]
+fn git_is_looked_up_in_the_path_of_the_request() {
+    let s = Setup::new();
+    // `work` is no repository: only a `git` that answers everything with success reports changes
+    let outcome = run_on(&s, vec![FAKE.into()], Some(s.path("bin")));
+    assert_eq!(outcome.record.status, Status::Ok, "{:?}", outcome.reason);
+    assert_eq!(outcome.record.changed_files, None);
+
+    install(&s, "git");
+    let outcome = run_on(&s, vec![FAKE.into()], Some(s.path("bin")));
+    assert_eq!(outcome.record.status, Status::Ok, "{:?}", outcome.reason);
+    assert_eq!(outcome.record.changed_files, Some(Vec::new()));
+}

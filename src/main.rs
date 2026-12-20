@@ -274,6 +274,8 @@ fn run_script(args: RunArgs) -> ExitCode {
         expect_sha256: args.expect_sha256,
         triggered: args.triggered,
         event: None,
+        // a shell starts the CLI, so its `PATH` is the one of the login
+        path: None,
     };
     let cancel = match on_signals() {
         Ok(cancel) => cancel,

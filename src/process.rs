@@ -10,7 +10,7 @@
 // The process calls of the operating system have no safe form in std.
 #![allow(unsafe_code)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -42,9 +42,9 @@ pub(crate) struct Finished {
 }
 
 /// The file of `program`: an absolute path as it is, a bare name from the absolute directories of
-/// `PATH`. A relative path or `PATH` entry would be looked up in the directory of the run, which
+/// `search`, without it of `PATH`. A relative path or `PATH` entry would be looked up in the directory of the run, which
 /// belongs to the repository.
-pub(crate) fn resolve(program: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve(program: &str, search: Option<&OsStr>) -> Result<PathBuf, String> {
     let path = Path::new(program);
     let found = if path.is_absolute() {
         Some(path.to_owned())
@@ -58,7 +58,10 @@ pub(crate) fn resolve(program: &str) -> Result<PathBuf, String> {
         } else {
             program.into()
         };
-        let search = std::env::var_os("PATH").unwrap_or_default();
+        let search = search.map_or_else(
+            || std::env::var_os("PATH").unwrap_or_default(),
+            OsStr::to_owned,
+        );
         std::env::split_paths(&search)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(&name))
@@ -142,15 +145,20 @@ fn mark() -> String {
 }
 
 /// Runs `argv` in `dir` with no input until it ends, `timeout` passes or `cancel` is set. When it
-/// returns, the process tree has ended. An error means that the program did not run.
+/// returns, the process tree has ended. With `search` the program is looked up there, and it is the
+/// `PATH` of the process. An error means that the program did not run.
 pub(crate) fn run(
     argv: &[String],
     dir: &Path,
+    search: Option<&OsStr>,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Finished, String> {
     let (program, args) = argv.split_first().ok_or("the harness has no command")?;
-    let mut command = Command::new(resolve(program)?);
+    let mut command = Command::new(resolve(program, search)?);
+    if let Some(search) = search {
+        command.env("PATH", search);
+    }
     command
         .args(args)
         .current_dir(dir)
@@ -516,10 +524,41 @@ mod tests {
 
     #[test]
     fn a_command_is_never_looked_up_in_the_directory_of_the_run() {
-        assert!(resolve("./claude").unwrap_err().contains("absolute"));
-        assert!(resolve("bin/claude").unwrap_err().contains("absolute"));
+        assert!(resolve("./claude", None).unwrap_err().contains("absolute"));
         assert!(
-            resolve("no-such-program-agent-scripts")
+            resolve("bin/claude", None)
+                .unwrap_err()
+                .contains("absolute")
+        );
+        assert!(
+            resolve("no-such-program-agent-scripts", None)
+                .unwrap_err()
+                .contains("was not found")
+        );
+    }
+
+    #[test]
+    fn a_name_is_looked_up_in_the_given_path_instead_of_path() {
+        let bin = tempfile::tempdir().unwrap();
+        let name = "agent-scripts-on-given-path";
+        let file = bin.path().join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let search = Some(bin.path().as_os_str());
+        assert_eq!(resolve(name, search), Ok(file));
+        assert!(resolve(name, None).unwrap_err().contains("was not found"));
+        // `git` is on the `PATH` of the tests, and only there
+        assert!(resolve("git", None).is_ok());
+        assert!(
+            resolve("git", search)
                 .unwrap_err()
                 .contains("was not found")
         );

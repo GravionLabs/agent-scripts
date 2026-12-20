@@ -2,6 +2,7 @@
 //! the end whose content differs from the start. It only reads.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,13 +30,22 @@ enum State {
     Other,
 }
 
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    configured_git(dir, &[], args)
+/// Runs `git` in `dir`. With `search` it is looked up there, and it is the `PATH` of the process.
+pub(crate) fn git(dir: &Path, search: Option<&OsStr>, args: &[&str]) -> Option<Vec<u8>> {
+    configured_git(dir, search, &[], args)
 }
 
 /// [`git`] with the settings `config` (`key=value`), which replace those of the repository.
-fn configured_git(dir: &Path, config: &[String], args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = Command::new(process::resolve("git").ok()?);
+fn configured_git(
+    dir: &Path,
+    search: Option<&OsStr>,
+    config: &[String],
+    args: &[&str],
+) -> Option<Vec<u8>> {
+    let mut command = Command::new(process::resolve("git", search).ok()?);
+    if let Some(search) = search {
+        command.env("PATH", search);
+    }
     // a file system monitor of the repository config would be a program git starts
     command
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
@@ -132,12 +142,17 @@ fn without_programs(config: &[u8]) -> Option<Vec<String>> {
 /// start as `before`, also `None` when the git configuration changed since: the agent may have
 /// written it, and the programs it names (filters, remotes) would run without the limits of the
 /// script. With `guarded` (a triggered run) git starts no hook and no filter at all.
-pub(crate) fn snapshot(dir: &Path, before: Option<&Snapshot>, guarded: bool) -> Option<Snapshot> {
-    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+pub(crate) fn snapshot(
+    dir: &Path,
+    search: Option<&OsStr>,
+    before: Option<&Snapshot>,
+    guarded: bool,
+) -> Option<Snapshot> {
+    let top = git(dir, search, &["rev-parse", "--show-toplevel"])?;
     let top = top.strip_suffix(b"\n").unwrap_or(&top);
     let root = path_of(top);
     // listing the configuration starts nothing
-    let config = git(dir, &["config", "--list", "-z"])?;
+    let config = git(dir, search, &["config", "--list", "-z"])?;
     if before.is_some_and(|b| b.config != config) {
         return None;
     }
@@ -148,6 +163,7 @@ pub(crate) fn snapshot(dir: &Path, before: Option<&Snapshot>, guarded: bool) -> 
     };
     let status = configured_git(
         dir,
+        search,
         &settings,
         &[
             "status",

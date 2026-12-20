@@ -2,6 +2,7 @@
 //! mode, the output target and the result record.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -156,6 +157,10 @@ pub struct Request {
     /// Nobody started or watches this run (a schedule): it runs with the limits of ADR 0020, or is
     /// refused. See [`crate::triggered`].
     pub triggered: bool,
+    /// The `PATH` of the run, a list as the operating system writes it: the harness and `git` are
+    /// looked up in it, and both get it as their `PATH`. Without one it is the `PATH` of this
+    /// process. For a host whose own `PATH` is short, such as a GUI app.
+    pub path: Option<OsString>,
 }
 
 /// What the program that runs scripts brings.
@@ -320,6 +325,7 @@ pub fn run(request: &Request, host: &Host, cancel: &AtomicBool) -> Outcome {
         .then(|| {
             Events::start(
                 &request.dir,
+                request.path.as_deref(),
                 host.events_dir.as_deref(),
                 host.events_run.as_deref(),
                 &script,
@@ -454,11 +460,12 @@ fn start(
         Ok(lock) => lock,
         Err(e) => return refused(e),
     };
-    let before = changes::snapshot(dir, None, request.triggered);
+    let search = request.path.as_deref();
+    let before = changes::snapshot(dir, search, None, request.triggered);
     if cancel.load(Ordering::SeqCst) {
         return Outcome::new(Status::Cancelled, None);
     }
-    let finished = match process::run(argv, dir, script.timeout, cancel) {
+    let finished = match process::run(argv, dir, search, script.timeout, cancel) {
         Ok(finished) => finished,
         Err(e) => return Outcome::new(Status::Failed, Some(e)),
     };
@@ -505,7 +512,7 @@ fn start(
         }
     }
     outcome.record.changed_files = before.and_then(|before| {
-        let after = changes::snapshot(dir, Some(&before), request.triggered)?;
+        let after = changes::snapshot(dir, search, Some(&before), request.triggered)?;
         Some(before.changed(&after))
     });
     outcome
