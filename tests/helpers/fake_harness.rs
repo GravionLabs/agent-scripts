@@ -3,6 +3,7 @@
 //!
 //! - `FAKE_RECORD`: writes its arguments, its working directory and `FAKE_MARK` there, one
 //!   NUL-terminated value each.
+//! - `FAKE_PATH`: a file it writes its `PATH` into.
 //! - `FAKE_STDOUT`, `FAKE_STDERR`: what it prints.
 //! - `FAKE_WRITE`: lines `<path>=<content>`, files it writes; a `\r` in the content is a line break.
 //! - `FAKE_DELETE`: a file it deletes.
@@ -49,6 +50,10 @@ fn main() {
         values.push(var("FAKE_MARK").unwrap_or_default());
         let text: String = values.iter().map(|v| format!("{v}\0")).collect();
         fs::write(record, text).expect("record");
+    }
+    if let Ok(file) = var("FAKE_PATH") {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        fs::write(file, path.as_encoded_bytes()).expect("path");
     }
     if let Ok(files) = var("FAKE_WRITE") {
         for line in files.lines() {

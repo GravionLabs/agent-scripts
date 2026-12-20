@@ -178,7 +178,7 @@ The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z
 }
 ```
 
-A definition without `toolsArgs` or `isolateArgs` runs no script. A definition of the file has no list of tools for [triggered runs](#triggered-runs). `command` starts with a program name of the `PATH` or an absolute path. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
+A definition without `toolsArgs` or `isolateArgs` runs no script. A definition of the file has no list of tools for [triggered runs](#triggered-runs). `command` starts with a program name of the `PATH` or an absolute path. A library host whose own `PATH` is short, such as a GUI app, sets `Request::path` (a list as the operating system writes it): the program name and `git` are then looked up there, and both processes get it as their `PATH`. Without it the `PATH` of the calling process is used. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
 
 ## Install
 
