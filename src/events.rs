@@ -3,6 +3,7 @@
 //! the script and the end of both; `AGENT_EVENTS_DIR` names another directory. Outside a git
 //! working tree there is none. Nothing of the prompt or of the answer is written. A failure never reaches the run: it is kept as a warning.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,9 +33,14 @@ pub(crate) struct Events {
 
 /// The directory of the run files of a run in `dir`; `None` outside a git working tree. It is
 /// `given` (it must be absolute), else `<git-common-dir>/.agents/events`.
-fn directory(dir: &Path, given: Option<&Path>) -> Option<Result<PathBuf, String>> {
+fn directory(
+    dir: &Path,
+    search: Option<&OsStr>,
+    given: Option<&Path>,
+) -> Option<Result<PathBuf, String>> {
     let out = changes::git(
         dir,
+        search,
         &["rev-parse", "--is-inside-work-tree", "--git-common-dir"],
     )?;
     let common = out.strip_prefix(b"true\n")?;
@@ -108,11 +114,12 @@ impl Events {
     /// git working tree.
     pub(crate) fn start(
         dir: &Path,
+        search: Option<&OsStr>,
         given: Option<&Path>,
         id: Option<&str>,
         script: &Script,
     ) -> Option<Events> {
-        let events = directory(dir, given)?;
+        let events = directory(dir, search, given)?;
         let run = id.map_or_else(|| new_run_id(&script.name), str::to_owned);
         let opened = events.and_then(|events| {
             if !is_run_id(&run) {
