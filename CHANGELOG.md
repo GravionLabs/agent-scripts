@@ -5,7 +5,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.3.0] — 2026-12-20
+
+### Bug Fixes
+- License agent-scripts under MIT OR Apache-2.0 (#56)
+
+
+### Features
+- **runner**: Request carries a PATH for the program lookup (#58) (#59)
+
+
 ## [0.2.0] — 2026-12-14
+
+### Documentation
+- Update CHANGELOG.md for v0.2.0 [skip ci]
+
 
 ### Features
 - Read GitHub Agentic Workflow files as agent scripts (#48) (#49)
