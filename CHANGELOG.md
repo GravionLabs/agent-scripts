@@ -5,6 +5,22 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.2.0] — 2026-12-14
+
+### Features
+- Read GitHub Agentic Workflow files as agent scripts (#48) (#49)
+
+
+### Security
+- Renovate opens one grouped pull request on release/next (#43) (#44)
+
+
+## [0.1.1] — 2026-11-30
+
+### Documentation
+- Update CHANGELOG.md for v0.1.1 [skip ci]
+
+
 ## [0.1.0] — 2026-11-26
 
 ### Bug Fixes
