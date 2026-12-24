@@ -259,7 +259,9 @@ fn reasons(file: &Path, errors: &[Issue]) -> String {
 fn load(request: &Request, host: &Host) -> Result<(Script, File, FileId), Box<Outcome>> {
     let (file, name) = locate(request, host).map_err(|e| Box::new(refused(e)))?;
     let unreadable = |e: std::io::Error| Box::new(refused(format!("{}: {e}", file.display())));
-    let canonical = file.canonicalize().map_err(unreadable)?;
+    let canonical = file
+        .canonicalize()
+        .map_err(|e| unreadable(dir::explain_link(&file, e)))?;
     if !canonical.is_file() {
         return Err(Box::new(refused(format!("{}: not a file", file.display()))));
     }
