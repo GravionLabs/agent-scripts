@@ -111,6 +111,8 @@ pub struct Script {
     pub model: Option<String>,
     pub tools: Vec<String>,
     pub inputs: BTreeMap<String, Input>,
+    /// The names of `inputs` as the file declares them, the order a run asks for them in.
+    pub input_order: Vec<String>,
     pub output: Output,
     pub timeout: Duration,
     /// The most turns of the print-mode call; a harness without a turn limit refuses the run. Only a
@@ -315,6 +317,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
             model,
             tools,
             inputs,
+            input_order: declared,
             output,
             timeout,
             max_turns: None,

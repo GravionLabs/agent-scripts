@@ -6,5 +6,6 @@ mod dir;
 mod events;
 mod fixtures;
 mod gh_aw;
+mod prompt;
 mod run;
 mod triggered;

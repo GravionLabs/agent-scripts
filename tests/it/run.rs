@@ -16,13 +16,13 @@ use crate::common::{isolate, no_home};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
 
-struct Setup {
+pub struct Setup {
     root: TempDir,
 }
 
 impl Setup {
     /// A work directory, and a user config whose harness `fake` is the fake harness.
-    fn new() -> Setup {
+    pub fn new() -> Setup {
         let setup = Setup {
             root: tempfile::tempdir().expect("temp dir"),
         };
@@ -50,7 +50,7 @@ impl Setup {
         setup
     }
 
-    fn path(&self, path: &str) -> PathBuf {
+    pub fn path(&self, path: &str) -> PathBuf {
         self.root.path().join(path)
     }
 
@@ -66,7 +66,7 @@ impl Setup {
     }
 
     /// A script of the harness `fake` with the frontmatter lines `front`.
-    fn script(&self, front: &str, body: &str) -> PathBuf {
+    pub fn script(&self, front: &str, body: &str) -> PathBuf {
         let harness = if front.contains("harness:") {
             ""
         } else {
@@ -78,7 +78,7 @@ impl Setup {
         )
     }
 
-    fn command(&self, script: &str, args: &[&str]) -> Command {
+    pub fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
         isolate(&mut command, &self.path("home"))
             .arg("run")
@@ -110,12 +110,12 @@ impl Setup {
         (out.status.code().expect("an exit code"), record)
     }
 
-    fn started(&self) -> bool {
+    pub fn started(&self) -> bool {
         self.path("record").exists()
     }
 
     /// The arguments the harness got.
-    fn argv(&self) -> Vec<String> {
+    pub fn argv(&self) -> Vec<String> {
         let mut values: Vec<String> = self
             .read("record")
             .split_terminator('\0')
@@ -139,7 +139,7 @@ impl Setup {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 

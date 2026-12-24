@@ -86,13 +86,13 @@ The placeholders of `output.path` are not checked by validation: an unknown one 
 | Placeholder   | Value                                                               |
 | ------------- | ------------------------------------------------------------------- |
 | `{file}`      | the file the run is started on, as given (`--file`)                 |
-| `{selection}` | the selected text (`--selection`, `--selection-file`)               |
+| `{selection}` | the selected text (`--selection`, `--selection-file`, `-` for stdin) |
 | `{dir}`       | the working directory of the run, as an absolute path               |
 | `{<input>}`   | a declared input (`--input`), else its `default`, else empty        |
 
 - A placeholder is `{`, a text without braces, `}`. `{{` and `}}` are literal braces. A single brace without a partner is text. So `{}` and the braces of a JSON example are placeholders unless doubled.
 - The expansion is one pass over the template: a value that contains `{x}` is not expanded again.
-- A required input without a value refuses the run, also when the body does not use it. A built-in variable is needed only where it is used; one without a value refuses the run.
+- A required input without a value refuses the run (after [asking](#asking-for-inputs) where somebody can answer), also when the body does not use it. A built-in variable is needed only where it is used; one without a value refuses the run.
 - A value for an input the script does not declare is ignored.
 - The expanded prompt is at most 256 KiB (262 144 bytes).
 - `body` and `output.path` are expanded in the same way.
@@ -152,7 +152,8 @@ A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a p
 | `--input <k>=<v>`        | a declared input; may be repeated, the last value of a name counts          |
 | `--file <f>`             | `{file}`, passed as written                                                 |
 | `--selection <text>`     | `{selection}`; not together with `--selection-file`                         |
-| `--selection-file <f>`   | `{selection}`, read from a file (UTF-8)                                     |
+| `--selection-file <f>`   | `{selection}`, read from a file (UTF-8); `-` is [stdin](#selection-from-stdin) |
+| `--no-input`             | never [ask](#asking-for-inputs) for a missing input                         |
 | `--json`                 | print the result record instead of the text                                 |
 | `--expect-sha256 <hash>` | refuse the script unless the SHA-256 of its content is this hex value       |
 | `--no-events`            | write no [events](#events)                                                  |
@@ -165,6 +166,21 @@ The harness runs in `{dir}` with no input, with the login of the user; the runne
 At the `timeout`, and on cancel, the process tree of the harness ends: SIGTERM, then SIGKILL after 5 s; on Windows a job object. What the harness leaves running after it ended is ended the same way. Not found: on Linux a process that cleared its environment, left the session of the harness and lost its parent within half a second; on macOS a process that left the session and lost its parent within half a second. A runner killed with `kill -9` ends nothing on macOS and only the harness itself on Linux. SIGINT and SIGTERM cancel a run, as do SIGHUP and SIGQUIT unless they are ignored; on Windows Ctrl-C and Ctrl-Break.
 
 Without `--json` standard output is the `text` of the record. To a terminal, control characters other than newline and tab are removed from the text and from the standard error of the harness. Standard error holds the warnings, the standard error of the harness and, unless the status is `ok`, a line `<status>: <reason>`.
+
+#### Asking for inputs
+
+`run` asks for missing inputs only when stdin and stderr are both terminals, and `--no-input`, `--selection-file -` and `--triggered` are not given. Else nothing changes: a missing required input refuses the run with exit code 2.
+
+- **What is asked:** each required input without a `--input`, also one with a `default` (`required: true`), in the order the file declares them. An optional input is never asked for.
+- **Question:** on standard error, `<name> (<description>) [<default>]: `, without the parts the input does not have; control characters of the file are replaced by spaces. The answer is one line of stdin, without its line break, taken as written.
+- **Empty answer:** the input takes its `default`; without one the question is asked again.
+- **End of input** (Ctrl-D; Windows: Ctrl-Z, Enter): the run is refused with exit code 2. A signal that cancels a run also ends a waiting question, with `cancelled`.
+
+The script is read before the first question, so a script that cannot be read or is invalid asks nothing, and the content that was read is the one that runs. The other checks of a run, such as the harness, the directory and the run lock, follow the answers. `durationMs` and the events start after the last answer. A library host asks the same way with `run::run_prompting` and its own `prompt::Prompter`; `run::run` never asks.
+
+#### Selection from stdin
+
+`--selection-file -` reads `{selection}` from stdin up to its end (UTF-8; else a usage error), and no input is asked for. The [limit of the expanded prompt](#variables-and-escaping) applies. A file of the name `-` is `./-`.
 
 ### Result record
 
@@ -187,7 +203,7 @@ Without `--json` standard output is the `text` of the record. To a terminal, con
 | Exit code | Status      | Meaning                                                                               |
 | --------- | ----------- | ------------------------------------------------------------------------------------- |
 | 0         | `ok`        | the harness succeeded and the output target was applied                               |
-| 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, a gh-aw script that needs an issue or pull request |
+| 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, the end of input at a question, a gh-aw script that needs an issue or pull request |
 | 3         | `failed`    | the harness could not be started (also: signals cannot be handled, no record)         |
 | 4         | `error`     | the harness exited non-zero or was ended by a signal the runner did not send, the output target failed, a triggered run is blocked, or `claude` reports an error or no result in a triggered run |
 | 5         | `timeout`   | the `timeout` of the script passed                                                    |
