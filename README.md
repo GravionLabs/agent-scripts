@@ -6,7 +6,7 @@ An agent script is a prompt with a harness, a model, the tools the agent may use
 
 This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It creates, validates, lists, shows and runs scripts (`new`, `validate`, `list`, `show`, `run`).
 
-The sections below are an overview. The details are in the specification, [`docs/spec.md`](docs/spec.md).
+The sections below are an overview. The details are in the specification, [`docs/spec.md`](docs/spec.md). To run scripts from cron, a systemd timer or CI, see [`docs/unattended.md`](docs/unattended.md).
 
 ## Format
 
