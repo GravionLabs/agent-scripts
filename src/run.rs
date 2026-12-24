@@ -291,9 +291,20 @@ fn load(request: &Request, host: &Host) -> Result<(Script, File, FileId), Box<Ou
     Ok((script, handle, id))
 }
 
+/// The lock of a run, released when dropped.
+struct RunLock(File);
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // closing the file alone would leave the lock to a copy of the handle, which a process that
+        // another thread starts at this moment holds until its exec
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes the lock of the script file `id`, one for all its hard links. The operating system releases
 /// it with the lock file, so a run that crashed leaves none.
-fn lock(state_dir: Option<&Path>, id: FileId) -> Result<File, String> {
+fn lock(state_dir: Option<&Path>, id: FileId) -> Result<RunLock, String> {
     let locks = state_dir
         .ok_or("there is no state directory for the run lock")?
         .join("locks");
@@ -306,7 +317,7 @@ fn lock(state_dir: Option<&Path>, id: FileId) -> Result<File, String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(RunLock(file)),
         Err(TryLockError::WouldBlock) => Err("a run of this script is already running".into()),
         Err(TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
     }
@@ -549,4 +560,25 @@ fn judge(outcome: &mut Outcome, stdout: &[u8]) {
     };
     outcome.record.status = Status::Error;
     outcome.reason = Some(reason);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_free_after_a_run_although_a_copy_of_its_handle_lives() {
+        let state = tempfile::tempdir().unwrap();
+        let id = FileId {
+            volume: 1,
+            index: 2,
+            links: 1,
+        };
+        let held = lock(Some(state.path()), id).unwrap();
+        // a process another thread of the host starts holds such a copy until its exec
+        let copy = held.0.try_clone().unwrap();
+        drop(held);
+        lock(Some(state.path()), id).unwrap();
+        drop(copy);
+    }
 }
