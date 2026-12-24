@@ -115,7 +115,7 @@ A new format is introduced in one pull request that records the decision as an A
 | project | `.github/workflows/*.md` in the project root ([gh-aw](#github-agentic-workflows)) |
 | user    | `scripts/*.md` in the user config directory                              |
 
-- Each directory is read one level deep. A directory that does not exist is empty. An entry that is not a file, also a symlink whose target does not exist, is skipped.
+- Each directory is read one level deep. A directory that does not exist is empty. An entry that is not a file is skipped. A symlink counts as what it points to; one that cannot be followed, such as one whose target does not exist, is not skipped: it is listed as invalid with the reason, and like any invalid project script it replaces the user script of the same name. In `.github/workflows` such a link counts as a gh-aw file.
 - The **project root** is the nearest directory at or above the given directory that has `.git`, else the given directory itself.
 - The **user config directory** is `agent-scripts` in the config directory of the platform: `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. `AGENT_SCRIPTS_CONFIG_DIR` (an absolute path; a relative one is ignored) replaces the whole directory.
 - **Precedence:** a project script replaces the user script of the same name, also when the project script is invalid, so a run never falls back to another prompt.

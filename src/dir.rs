@@ -120,7 +120,22 @@ pub fn project_root(dir: &Path) -> PathBuf {
 
 /// Reads one file and checks it by itself. A file that cannot be read is invalid.
 fn read(file: &Path) -> Loaded {
-    check_one(file, std::fs::read(file))
+    check_one(file, std::fs::read(file).map_err(|e| explain_link(file, e)))
+}
+
+/// Says of the error `e` of reading `file` that it is a link to nothing, when it is one.
+pub(crate) fn explain_link(file: &Path, e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::NotFound && file.is_symlink() {
+        io::Error::new(e.kind(), "the link target does not exist")
+    } else {
+        e
+    }
+}
+
+/// Whether `path` counts as a file of its directory: a file, also through a link, or a link that
+/// cannot be followed. Such a link is read, so it is listed as invalid and hides no user script.
+fn is_file_or_broken_link(path: &Path) -> bool {
+    std::fs::metadata(path).map_or_else(|_| path.is_symlink(), |m| m.is_file())
 }
 
 /// Checks what was read from `file` by itself.
@@ -205,7 +220,7 @@ pub fn create(place: Place<'_>, name: &str, harness: &str, force: bool) -> Resul
         output::contained(root, &directory)
             .map_err(|e| format!("the script directory cannot be used: {e}"))?;
         let workflow = root.join(GH_AW_WORKFLOWS).join(format!("{name}.md"));
-        if workflow.is_file() && is_gh_aw_file(&workflow) {
+        if is_file_or_broken_link(&workflow) && is_gh_aw_file(&workflow) {
             return Err(format!(
                 "{name:?} is the name of the workflow {}",
                 workflow.display()
@@ -266,7 +281,7 @@ fn script_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in entries {
         let path = entry?.path();
         if path.extension().is_some_and(|x| x == "md")
-            && path.is_file()
+            && is_file_or_broken_link(&path)
             && (!gh_aw::is_workflow_path(&path) || is_gh_aw_file(&path))
         {
             files.push(path);
@@ -338,7 +353,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<Loaded>> {
 /// Loads the script file `file`, including the check against the other scripts of its directory.
 /// An error means that the file or its directory cannot be read.
 pub fn load(file: &Path) -> io::Result<Loaded> {
-    std::fs::metadata(file)?;
+    std::fs::metadata(file).map_err(|e| explain_link(file, e))?;
     in_directory(file, read(file))
 }
 
