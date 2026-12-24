@@ -53,3 +53,11 @@ windows-sys = { version = "0.61.2", features = [
 agent-scripts = { path = ".", features = ["fake-harness"] }
 jsonschema = { version = "0.63.1", default-features = false }
 tempfile = "3.27.0"
+
+# Debug builds keep line tables (backtraces with file and line) but no full debuginfo, and none for
+# dependencies: a smaller target/ and less linking.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
