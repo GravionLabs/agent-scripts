@@ -217,3 +217,173 @@ fn list_of_a_missing_directory_exits_2() {
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("missing: not a directory"));
 }
+
+/// `new` in `cwd`, with the user config directory `config` below `home`.
+fn new(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+    isolate(&mut command, home)
+        .arg("new")
+        .args(args)
+        .current_dir(cwd)
+        .env("AGENT_SCRIPTS_CONFIG_DIR", home.join("config"))
+        .output()
+        .expect("the agent-scripts binary starts")
+}
+
+/// The names of the entries of `dir`, sorted; none when it does not exist.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn assert_valid(file: &Path) {
+    let out = run(&["validate", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+}
+
+/// A repository with a subdirectory `sub`.
+fn repository() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join(".git")).unwrap();
+    fs::create_dir(tmp.path().join("sub")).unwrap();
+    tmp
+}
+
+#[test]
+fn new_writes_a_valid_script_into_the_repository_root() {
+    let tmp = repository();
+    let scripts = tmp.path().join(".agents/scripts");
+    // `true` is a boolean in YAML: the name is the one of the file all the same
+    for name in ["mine", "true"] {
+        let out = new(tmp.path(), &tmp.path().join("sub"), &[name]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let file = scripts.join(format!("{name}.md"));
+        assert!(
+            text(&out.stdout).trim().ends_with(&format!("{name}.md")),
+            "{}",
+            text(&out.stdout)
+        );
+        assert_valid(&file);
+        let written = fs::read_to_string(file).unwrap();
+        assert!(written.contains("\nharness: \"claude\"\n"), "{written}");
+        assert!(written.contains("\n# model: "), "{written}");
+    }
+    assert_eq!(names(&scripts), ["mine.md", "true.md"]);
+}
+
+#[test]
+fn new_writes_a_user_script_of_the_given_harness() {
+    let tmp = repository();
+    let out = new(
+        tmp.path(),
+        tmp.path(),
+        &["mine", "--user", "--harness", "copilot"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let file = tmp.path().join("config/scripts/mine.md");
+    assert_valid(&file);
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("\nharness: \"copilot\"\n")
+    );
+    assert!(!tmp.path().join(".agents").exists());
+}
+
+#[test]
+fn new_refuses_an_invalid_name_and_an_unknown_harness() {
+    let tmp = repository();
+    let long = "a".repeat(65);
+    for name in ["Mine", "a_b", "a.md", "../x", "a/b", "", "-x", &long] {
+        let out = new(tmp.path(), tmp.path(), &["--", name]);
+        assert_eq!(out.status.code(), Some(2), "{name:?}");
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains("is not a valid name"), "{stderr}");
+    }
+    let out = new(tmp.path(), tmp.path(), &["mine", "--harness", "nope"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("unknown harness"));
+    assert!(!tmp.path().join(".agents").exists());
+}
+
+#[test]
+fn new_overwrites_only_with_force() {
+    let tmp = repository();
+    let scripts = tmp.path().join(".agents/scripts");
+    let file = scripts.join("mine.md");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(&file, "kept").unwrap();
+
+    let out = new(tmp.path(), tmp.path(), &["mine"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("exists already"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+
+    let out = new(tmp.path(), tmp.path(), &["mine", "--force"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_valid(&file);
+    assert_eq!(names(&scripts), ["mine.md"]);
+
+    // what cannot be replaced is left, and nothing beside it
+    fs::create_dir(scripts.join("dir.md")).unwrap();
+    let out = new(tmp.path(), tmp.path(), &["dir", "--force"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(names(&scripts), ["dir.md", "mine.md"]);
+}
+
+#[test]
+fn new_refuses_a_name_another_file_has() {
+    let tmp = repository();
+    let scripts = tmp.path().join(".agents/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("other.md"), "---\nname: mine\n---\nHi.\n").unwrap();
+    let out = new(tmp.path(), tmp.path(), &["mine"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("more than one script"));
+    assert_eq!(names(&scripts), ["other.md"]);
+
+    let workflows = tmp.path().join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("flow.md"), "---\non: push\n---\nHi.\n").unwrap();
+    let out = new(tmp.path(), tmp.path(), &["flow"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("the name of the workflow"));
+    assert_eq!(names(&scripts), ["other.md"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_follows_no_link_out_of_its_place() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = repository();
+    let outside = tempfile::tempdir().unwrap();
+    let kept = outside.path().join("kept");
+    fs::write(&kept, "kept").unwrap();
+    let scripts = tmp.path().join(".agents/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    symlink(&kept, scripts.join("mine.md")).unwrap();
+
+    let out = new(tmp.path(), tmp.path(), &["mine"]);
+    assert_eq!(out.status.code(), Some(2));
+    // `--force` replaces the link, not what it points to
+    let out = new(tmp.path(), tmp.path(), &["mine", "--force"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+    assert!(!scripts.join("mine.md").is_symlink());
+
+    fs::remove_dir_all(&scripts).unwrap();
+    symlink(outside.path(), &scripts).unwrap();
+    for args in [&["other"][..], &["kept", "--force"]] {
+        let out = new(tmp.path(), tmp.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("leads out of"));
+    }
+    assert_eq!(names(outside.path()), ["kept"]);
+}

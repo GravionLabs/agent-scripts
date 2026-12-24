@@ -4,9 +4,9 @@
 //! - [`format`](mod@format): parses and validates the text of one script file.
 //! - [`expand`](mod@expand): fills the variables of a prompt.
 //! - [`gh_aw`]: reads a GitHub Agentic Workflow file as a script (poimen ADR 0038).
-//! - [`dir`]: loads script files and lists the project and user scripts.
+//! - [`dir`]: loads script files, lists the project and user scripts and writes new ones.
 //! - [`harness`]: the harness definitions and the argv of a call.
-//! - [`run`](mod@run): runs a script with its harness in print mode.
+//! - [`run`](mod@run): runs a script with its harness in print mode, or says what a run would do.
 //! - [`triggered`]: the limits of a run a host starts without a user action.
 
 pub mod dir;
