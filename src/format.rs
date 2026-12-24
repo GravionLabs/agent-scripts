@@ -144,8 +144,9 @@ pub struct Invalid {
     /// The `name` of the frontmatter when it is valid, else the file name without `.md`.
     pub name: String,
     /// Whether the file is known to carry `name`: it sets it, or its frontmatter was read and sets
-    /// none. `false` when `name` is only a stand-in (broken frontmatter, an invalid `name`); such a
-    /// name makes no other script a duplicate.
+    /// none. `false` when `name` is only a stand-in (broken frontmatter, an invalid `name`). A
+    /// stand-in counts for duplicates of its directory, but not for a script and a workflow of one
+    /// name.
     pub named: bool,
     /// The harness, when it could be read.
     pub harness: Option<String>,

@@ -74,7 +74,7 @@ A script is **invalid** and never runs when
 - the body is empty or has a placeholder that is neither built-in nor a declared input;
 - `output.path` has a placeholder that is neither built-in nor a declared input, or ends with `/` or `\`;
 - the target is `file` or `append` and `path` is missing or does not name a file inside `{dir}`;
-- another file of the same directory has the same `name` (both are invalid). A file whose name is unknown (broken frontmatter, an invalid `name`) makes no other file a duplicate.
+- another file of the same directory claims the same name (every one of them is invalid, and the reason lists the files). A file whose name is unknown (broken frontmatter, an invalid `name`) claims its file name without `.md`, so what a name refers to never depends on the order of the files.
 
 An invalid script reports every reason found, each with its key (`frontmatter`, `body`, `name` or `file` for a problem of no single key). Invalid scripts do not stop the other scripts of a directory.
 
@@ -145,7 +145,7 @@ Lists the project and user scripts for `<dir>` (default: the current directory),
 
 ### `run`
 
-A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a project or user script (write `./name` for such a file), anything else a **path**. A name is looked up as `list` does, for the directory of the run. A name that both an agent script and a gh-aw workflow have is refused; each of the two still runs by its path. When several files claim a name and not all of them count as duplicates (see [Validation and tolerance](#validation-and-tolerance)), the first in file name order is taken.
+A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a project or user script (write `./name` for such a file), anything else a **path**. A name is looked up as `list` does, for the directory of the run. A name that both an agent script and a gh-aw workflow have is refused; each of the two still runs by its path. A name that several files of one directory claim is refused (see [Validation and tolerance](#validation-and-tolerance)).
 
 | Flag                     | Value                                                                       |
 | ------------------------ | --------------------------------------------------------------------------- |
