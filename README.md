@@ -45,7 +45,7 @@ Summarize {file} for {audience} in five bullet points.
 | `triggers`    | array, reserved                                       | `[]`                        |
 
 - The body may use `{file}`, `{selection}`, `{dir}` and the declared inputs; `{{` and `}}` are literal braces. An input name is `[a-z][a-z0-9_]*` and not a built-in variable; it is `required` unless it has a `default`. The expanded prompt is at most 256 KiB.
-- `path` is required for `file` and `append` and stays inside `{dir}`.
+- `path` is required for `file` and `append` and stays inside `{dir}`. It takes the placeholders of the prompt and does not end with `/` or `\`.
 - An unknown key gives a warning. An invalid value, missing or broken frontmatter, an empty body, an unknown `format`, an unknown placeholder or a `name` used twice in one directory makes the script invalid, and it never runs.
 
 The JSON schema of the frontmatter is [`schema/agent-script.schema.json`](schema/agent-script.schema.json); the checks it cannot express (body, file name, directory, path, the `2h` limit) are the parser's.

@@ -56,7 +56,8 @@ impl Entry {
     }
 }
 
-/// The name that counts for duplicates: not the stand-in of a file whose name is unknown.
+/// The name that counts for a script and a workflow of one name: not the stand-in of a file whose
+/// name is unknown.
 fn own_name(loaded: &Loaded) -> Option<&str> {
     match loaded {
         Ok(s) => Some(&s.name),
@@ -300,7 +301,8 @@ fn is_gh_aw_file(file: &Path) -> bool {
     })
 }
 
-/// Makes every script invalid whose name another file of the same directory has too.
+/// Makes every script invalid whose name another file of the same directory claims too, also by
+/// the stand-in of a file whose name is unknown: a run by name would else depend on the file order.
 fn reject_duplicates(scripts: Vec<Loaded>) -> Vec<Loaded> {
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in &scripts {
@@ -309,18 +311,16 @@ fn reject_duplicates(scripts: Vec<Loaded>) -> Vec<Loaded> {
             Err(i) => &i.file,
         };
         let file = file.file_name().unwrap_or_default().to_string_lossy();
-        if let Some(name) = own_name(s) {
-            files
-                .entry(name.to_owned())
-                .or_default()
-                .push(file.into_owned());
-        }
+        files
+            .entry(name_of(s).to_owned())
+            .or_default()
+            .push(file.into_owned());
     }
     files.values_mut().for_each(|f| f.sort());
     scripts
         .into_iter()
         .map(|s| {
-            let Some(all) = own_name(&s).and_then(|n| files.get(n)) else {
+            let Some(all) = files.get(name_of(&s)) else {
                 return s;
             };
             if all.len() < 2 {

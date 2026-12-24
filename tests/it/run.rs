@@ -383,6 +383,22 @@ fn a_script_runs_by_its_name() {
 }
 
 #[test]
+fn a_name_that_two_files_claim_is_refused_in_both_file_orders() {
+    for other in ["a.md", "zz.md"] {
+        let s = Setup::new();
+        s.write("config/scripts/foo.md", "no frontmatter");
+        s.write(
+            &format!("config/scripts/{other}"),
+            "---\nname: foo\nharness: fake\n---\np",
+        );
+        let reason = s.refused(Path::new("foo"), &[]);
+        let mut files = [other, "foo.md"];
+        files.sort_unstable();
+        assert!(reason.contains(&files.join(", ")), "{other}: {reason}");
+    }
+}
+
+#[test]
 fn the_exit_codes_of_the_harness() {
     let s = Setup::new();
     let script = s.script("", "p");

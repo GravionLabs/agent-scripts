@@ -121,19 +121,43 @@ fn both_scripts_of_a_duplicate_name_are_invalid() {
 }
 
 #[test]
-fn a_stand_in_name_makes_no_script_a_duplicate() {
-    let tmp = tempfile::tempdir().unwrap();
-    write(
-        tmp.path(),
-        "deploy.md",
-        &script("name: My Deploy", "bad name"),
-    );
-    write(tmp.path(), "ship.md", "no frontmatter");
-    write(tmp.path(), "b.md", &script("name: deploy", "b"));
-    write(tmp.path(), "c.md", &script("name: ship", "c"));
+fn a_stand_in_name_is_a_duplicate_in_both_file_orders() {
+    // `foo.md` is invalid and its name unknown: it claims `foo` by its file name
+    for broken in ["no frontmatter", "---\nname: My Foo\n---\nbad name\n"] {
+        for other in ["a.md", "zz.md"] {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), "foo.md", broken);
+            write(tmp.path(), other, &script("name: foo", "other"));
+            write(tmp.path(), "ok.md", &script("{}", "ok"));
 
-    for file in ["b.md", "c.md"] {
-        assert!(dir::load(&tmp.path().join(file)).unwrap().is_ok(), "{file}");
+            let list = dir::list(Some(tmp.path()), None).unwrap();
+            let mut files = [other, "foo.md"];
+            files.sort_unstable();
+            let reason = format!(
+                "\"foo\" is used by more than one script of this directory: {}",
+                files.join(", ")
+            );
+            assert_eq!(list.len(), 3);
+            for entry in list.iter().filter(|e| e.name() != "ok") {
+                let invalid = entry.script.as_ref().unwrap_err();
+                assert_eq!(entry.name(), "foo");
+                assert!(
+                    invalid
+                        .errors
+                        .iter()
+                        .any(|e| e.key == "name" && e.reason == reason),
+                    "{:?}",
+                    invalid.errors
+                );
+            }
+            assert!(list.iter().any(|e| e.name() == "ok" && e.script.is_ok()));
+            for file in files {
+                assert!(
+                    dir::load(&tmp.path().join(file)).unwrap().is_err(),
+                    "{file}"
+                );
+            }
+        }
     }
 }
 
