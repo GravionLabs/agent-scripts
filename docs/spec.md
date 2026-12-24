@@ -119,7 +119,7 @@ A new format is introduced in one pull request that records the decision as an A
 - The **project root** is the nearest directory at or above the given directory that has `.git`, else the given directory itself.
 - The **user config directory** is `agent-scripts` in the config directory of the platform: `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. `AGENT_SCRIPTS_CONFIG_DIR` (an absolute path; a relative one is ignored) replaces the whole directory.
 - **Precedence:** a project script replaces the user script of the same name, also when the project script is invalid, so a run never falls back to another prompt.
-- A name used both by a script of `.agents/scripts` and by a workflow of `.github/workflows` makes both invalid.
+- A name used both by a script of `.agents/scripts` and by a workflow of `.github/workflows` makes both listed entries invalid and refuses a run by that name. It does not make either file invalid: by its path, each one still validates and runs.
 - The list is sorted by name.
 
 A file is read by its place: a `*.md` whose path, as written, ends in `.github/workflows/<file>` is a gh-aw file, every other file an agent script.
@@ -144,7 +144,7 @@ Lists the project and user scripts for `<dir>` (default: the current directory),
 
 ### `run`
 
-A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a project or user script (write `./name` for such a file), anything else a **path**. A name is looked up as `list` does, for the directory of the run. A name that both an agent script and a gh-aw workflow have is refused. When several files claim a name and not all of them count as duplicates (see [Validation and tolerance](#validation-and-tolerance)), the first in file name order is taken.
+A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a project or user script (write `./name` for such a file), anything else a **path**. A name is looked up as `list` does, for the directory of the run. A name that both an agent script and a gh-aw workflow have is refused; each of the two still runs by its path. When several files claim a name and not all of them count as duplicates (see [Validation and tolerance](#validation-and-tolerance)), the first in file name order is taken.
 
 | Flag                     | Value                                                                       |
 | ------------------------ | --------------------------------------------------------------------------- |
@@ -189,7 +189,7 @@ Without `--json` standard output is the `text` of the record. To a terminal, con
 | 0         | `ok`        | the harness succeeded and the output target was applied                               |
 | 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, a gh-aw script that needs an issue or pull request |
 | 3         | `failed`    | the harness could not be started (also: signals cannot be handled, no record)         |
-| 4         | `error`     | the harness exited non-zero or was ended by a signal the runner did not send, the output target failed, or a triggered run is blocked |
+| 4         | `error`     | the harness exited non-zero or was ended by a signal the runner did not send, the output target failed, a triggered run is blocked, or `claude` reports an error or no result in a triggered run |
 | 5         | `timeout`   | the `timeout` of the script passed                                                    |
 | 6         | `refused`   | every other refusal; the harness was not started                                      |
 | 128 + n   | `cancelled` | signal n: 130 SIGINT, 143 SIGTERM, 129 SIGHUP, 131 SIGQUIT (Windows: 130)             |
@@ -275,7 +275,7 @@ The target applies only when the status is `ok`. `path` is relative to `{dir}` (
 - **Never written**, by the agent or an output target: a path with a component `.git`, `.agents`, `.claude`, `.poimen`, `.vscode`, `.github`, `.husky`, `.envrc`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`, at any depth and in any case. In a directory whose own path has such a component the writing tools are dropped.
 - **No settings:** in place of `isolateArgs`, `claude` gets `--restricted --safe-mode --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --permission-mode dontAsk --permission-prompts none --output-format json`, and the permission rules of the runner with `--settings` instead of `allowToolArgs`. No hooks, plugins, skills, memory files, allow rules or MCP servers of the user or the repository apply. Settings managed by an administrator do.
 - **git:** `git status` for `changedFiles` starts no hook, file system monitor or filter.
-- **A run cannot ask:** the runner appends an instruction to the prompt to end with a line starting with `NEEDS-DECISION:` when a decision is needed. When the last non-empty line of the answer is one (case and Markdown around it do not matter), when a tool call was denied, or when the answer of the harness does not say whether one was, the run ends `error`, no output target is applied, and files already written inside `{dir}` stay. `text` is the answer, not the JSON of `claude`.
+- **A run cannot ask:** the runner appends an instruction to the prompt to end with a line starting with `NEEDS-DECISION:` when a decision is needed. When the last non-empty line of the answer is one (case and Markdown around it do not matter), when a tool call was denied, when the answer of the harness does not say whether one was, or when `claude` exits 0 but its JSON has no `result` or an `is_error` other than `false` (the harness reports an error), the run ends `error`, no output target is applied, and files already written inside `{dir}` stay. `text` is the answer, not the JSON of `claude`.
 
 These limits keep an injected agent inside `{dir}`; they do not make what it writes safe. Review `changedFiles` before you build or run the changed files.
 
