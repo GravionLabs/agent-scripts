@@ -4,14 +4,16 @@ Guidance for humans and coding agents working in this repository. Generated text
 
 ## What this is
 
-agent-scripts is the format and the runner of **agent scripts**: saved agent calls as Markdown files with YAML frontmatter, run headless through a harness CLI (`claude`, `copilot`). It is a Rust library crate `agent-scripts` and a binary `agent-scripts`, shared by poimen and Nixe. The decision is GravionLabs/poimen [ADR 0019](https://github.com/GravionLabs/poimen/blob/release/next/docs/adr/0019-agent-scripts-format-and-runner.md).
+agent-scripts is the format and the runner of **agent scripts**: saved agent calls as Markdown files with YAML frontmatter, run headless through a harness CLI (`claude`, `copilot`). It is a Rust library crate `agent-scripts` and a binary `agent-scripts`, shared by poimen and Nixe. It is specified in [`docs/spec.md`](docs/spec.md).
 
+- `docs/spec.md`: the specification, the reference for behavior. `docs/adr/`: the decisions ([ADR 0001](docs/adr/0001-agent-scripts-owns-its-specification.md): this repository owns the specification).
 - `src/lib.rs`: the library (format, runner).
 - `src/main.rs`: the CLI.
 - `tests/it/`: the integration tests of the binary and the library, one test binary (`main.rs`, one module per topic; `common.rs` isolates the processes a test starts).
 
 ## Rules
 
+- `docs/spec.md` is the reference for behavior changes: a change of behavior updates the spec in the same PR.
 - **Tests stay read-only.** A test never writes outside its own temporary directory, never changes the user's config, and never touches the repository it runs in.
 - **No real agent in tests.** A test never starts `claude`, `copilot` or any other harness, and never needs a login or the network. A test of the runner uses a fake harness (a small program or script the test builds) in place of the real CLI.
 - Every change ships with tests; a bug fix with a test that fails without the fix.
