@@ -85,13 +85,13 @@ An **unknown key**, at the top level, in an input or in `output`, is kept and gi
 | Placeholder   | Value                                                               |
 | ------------- | ------------------------------------------------------------------- |
 | `{file}`      | the file the run is started on, as given (`--file`)                 |
-| `{selection}` | the selected text (`--selection`, `--selection-file`)               |
+| `{selection}` | the selected text (`--selection`, `--selection-file`, `-` for stdin) |
 | `{dir}`       | the working directory of the run, as an absolute path               |
 | `{<input>}`   | a declared input (`--input`), else its `default`, else empty        |
 
 - A placeholder is `{`, a text without braces, `}`. `{{` and `}}` are literal braces. A single brace without a partner is text. So `{}` and the braces of a JSON example are placeholders unless doubled.
 - The expansion is one pass over the template: a value that contains `{x}` is not expanded again.
-- A required input without a value refuses the run, also when the body does not use it. A built-in variable is needed only where it is used; one without a value refuses the run.
+- A required input without a value refuses the run (after [asking](#asking-for-inputs) where somebody can answer), also when the body does not use it. A built-in variable is needed only where it is used; one without a value refuses the run.
 - A value for an input the script does not declare is ignored.
 - The expanded prompt is at most 256 KiB (262 144 bytes).
 - `body` and `output.path` are expanded in the same way.
@@ -153,7 +153,8 @@ A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a p
 | `--input <k>=<v>`        | a declared input; may be repeated, the last value of a name counts          |
 | `--file <f>`             | `{file}`, passed as written                                                 |
 | `--selection <text>`     | `{selection}`; not together with `--selection-file`                         |
-| `--selection-file <f>`   | `{selection}`, read from a file (UTF-8)                                     |
+| `--selection-file <f>`   | `{selection}`, read from a file (UTF-8); `-` is [stdin](#selection-from-stdin) |
+| `--no-input`             | never [ask](#asking-for-inputs) for a missing input                         |
 | `--json`                 | print the result record instead of the text                                 |
 | `--expect-sha256 <hash>` | refuse the script unless the SHA-256 of its content is this hex value       |
 | `--no-events`            | write no [events](#events)                                                  |
@@ -167,9 +168,24 @@ At the `timeout`, and on cancel, the process tree of the harness ends: SIGTERM, 
 
 Without `--json` standard output is the `text` of the record. To a terminal, control characters other than newline and tab are removed from the text and from the standard error of the harness. Standard error holds the warnings, the standard error of the harness and, unless the status is `ok`, a line `<status>: <reason>`.
 
+#### Asking for inputs
+
+`run` asks for missing inputs only when stdin and stderr are both terminals, and `--no-input`, `--selection-file -` and `--triggered` are not given. Else nothing changes: a missing required input refuses the run with exit code 2.
+
+- **What is asked:** each required input without a `--input`, also one with a `default` (`required: true`), in the order the file declares them. An optional input is never asked for.
+- **Question:** on standard error, `<name> (<description>) [<default>]: `, without the parts the input does not have; control characters of the file are replaced by spaces. The answer is one line of stdin, without its line break, taken as written.
+- **Empty answer:** the input takes its `default`; without one the question is asked again.
+- **End of input** (Ctrl-D; Windows: Ctrl-Z, Enter): the run is refused with exit code 2. A signal that cancels a run also ends a waiting question, with `cancelled`.
+
+The script is read before the first question, so a script that cannot be read or is invalid asks nothing, and the content that was read is the one that runs. The other checks of a run, such as the harness, the directory and the run lock, follow the answers. `durationMs` and the events start after the last answer. A library host asks the same way with `run::run_prompting` and its own `prompt::Prompter`; `run::run` never asks.
+
+#### Selection from stdin
+
+`--selection-file -` reads `{selection}` from stdin up to its end (UTF-8; else a usage error), and no input is asked for. The [limit of the expanded prompt](#variables-and-escaping) applies. A file of the name `-` is `./-`.
+
 ### `show`
 
-Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` changes nothing. A library host calls `run::plan`.
+Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` and `--no-input` change nothing. It never [asks](#asking-for-inputs) for a missing input, also on a terminal. A library host calls `run::plan`.
 
 It prints the harness argv as a JSON array (the program as the definition names it), the working directory, the timeout in seconds, the output target (`file` and `append` with the file they would write) and the expanded prompt, as the harness gets it:
 
@@ -184,7 +200,7 @@ Say hello.
 
 With `--json` it prints one JSON object on one line, `{ argv, dir, timeout, output, prompt }`: `argv` an array of strings, `timeout` a number of seconds, `output` `{ target, path? }`. To a terminal, control characters are removed as for `run`. The warnings of the script and the dropped tools of a `--triggered` run go to standard error. Exit code 0.
 
-A run that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
+A `run --no-input` that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
 
 ### `new`
 
@@ -213,7 +229,7 @@ Nothing is written and the exit code is 2 when the name is not a valid [name](#f
 | Exit code | Status      | Meaning                                                                               |
 | --------- | ----------- | ------------------------------------------------------------------------------------- |
 | 0         | `ok`        | the harness succeeded and the output target was applied                               |
-| 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, a gh-aw script that needs an issue or pull request |
+| 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, the end of input at a question, a gh-aw script that needs an issue or pull request |
 | 3         | `failed`    | the harness could not be started (also: signals cannot be handled, no record)         |
 | 4         | `error`     | the harness exited non-zero or was ended by a signal the runner did not send, the output target failed, a triggered run is blocked, or `claude` reports an error or no result in a triggered run |
 | 5         | `timeout`   | the `timeout` of the script passed                                                    |

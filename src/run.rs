@@ -18,6 +18,7 @@ use crate::expand::{self, ExpandError, Values};
 use crate::file_id::{self, FileId};
 use crate::format::{Issue, Script, Target};
 use crate::harness::{self, Call, Harness};
+use crate::prompt::{self, Prompter};
 use crate::{changes, dir, output, process, triggered};
 
 /// How a run ended.
@@ -330,12 +331,44 @@ fn lock(state_dir: Option<&Path>, id: FileId) -> Result<RunLock, String> {
 
 /// Runs the script of `request` and returns when it ended. Setting `cancel` ends the run.
 pub fn run(request: &Request, host: &Host, cancel: &AtomicBool) -> Outcome {
-    let started = Instant::now();
+    run_with(request, host, cancel, None)
+}
+
+/// Like [`run`], and asks `prompter` for each required input the request has no value of, in the
+/// order of the script, before the run starts (see [`crate::prompt`]). A triggered run never asks.
+/// The end of the input refuses the run as a usage error; `cancel` set while asking cancels it.
+pub fn run_prompting(
+    request: &Request,
+    host: &Host,
+    cancel: &AtomicBool,
+    prompter: &mut dyn Prompter,
+) -> Outcome {
+    run_with(request, host, cancel, Some(prompter))
+}
+
+fn run_with(
+    request: &Request,
+    host: &Host,
+    cancel: &AtomicBool,
+    prompter: Option<&mut dyn Prompter>,
+) -> Outcome {
+    let mut started = Instant::now();
     // the file is held until the end of the run, see `load`
     let (script, _file, id) = match load(request, host) {
         Ok(loaded) => loaded,
         Err(outcome) => return *outcome,
     };
+    let mut answered;
+    let mut request = request;
+    // how asking ended; `None` when nothing was to ask
+    let mut asked = None;
+    if let Some(prompter) = prompter.filter(|_| !request.triggered) {
+        answered = request.clone();
+        asked = Some(prompt::fill(&script, &mut answered.inputs, prompter));
+        request = &answered;
+        // the time somebody takes to answer is not part of the run
+        started = Instant::now();
+    }
     let events = host
         .events
         .then(|| {
@@ -348,7 +381,15 @@ pub fn run(request: &Request, host: &Host, cancel: &AtomicBool) -> Outcome {
             )
         })
         .flatten();
-    let mut outcome = execute(&script, id, request, host, cancel);
+    let mut outcome = match asked {
+        Some(_) if cancel.load(Ordering::SeqCst) => Outcome::new(Status::Cancelled, None),
+        Some(Err(reason)) => {
+            let mut outcome = refused(reason);
+            outcome.usage = true;
+            outcome
+        }
+        _ => execute(&script, id, request, host, cancel),
+    };
     outcome.events_warning = events.and_then(|events| events.finish(&outcome));
     outcome.warnings = script.warnings;
     outcome.record.duration_ms = millis(started);

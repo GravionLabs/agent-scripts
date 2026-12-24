@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use agent_scripts::dir::{self, Entry, Loaded};
 use agent_scripts::format::{self, Issue, Kind};
 use agent_scripts::harness;
+use agent_scripts::prompt::Prompter;
 use agent_scripts::run::{self, Host, Outcome, Plan, Request, Status};
 use clap::{Args, Parser, Subcommand};
 
@@ -21,6 +24,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run a script with its harness in print mode.
+    ///
+    /// When stdin and stderr are terminals, a missing required input is asked for.
     ///
     /// Exit codes: 0 ok, 2 usage error, 3 the harness could not be started, 4 error, 5 timeout,
     /// 6 refused, 130 and 143 cancelled by SIGINT and SIGTERM.
@@ -76,9 +81,13 @@ struct RunArgs {
     /// The value of {selection}.
     #[arg(long, allow_hyphen_values = true, conflicts_with = "selection_file")]
     selection: Option<String>,
-    /// A file whose content is the value of {selection}.
+    /// A file whose content is the value of {selection}; `-` reads it from stdin, and then no input
+    /// is asked for.
     #[arg(long)]
     selection_file: Option<PathBuf>,
+    /// Never ask for a missing input.
+    #[arg(long)]
+    no_input: bool,
     /// Print the result record as JSON instead of the text.
     #[arg(long)]
     json: bool,
@@ -288,6 +297,60 @@ fn for_terminal(text: &str, terminal: bool) -> String {
         .collect()
 }
 
+/// Whether a run asks for its missing inputs: somebody types at a terminal and reads the question on
+/// one, and stdin is not the selection.
+fn asks(no_input: bool, selection_on_stdin: bool, stdin_tty: bool, stderr_tty: bool) -> bool {
+    !no_input && !selection_on_stdin && stdin_tty && stderr_tty
+}
+
+/// Asks on stderr and reads the answers from stdin.
+struct Terminal {
+    cancel: Arc<AtomicBool>,
+}
+
+impl Prompter for Terminal {
+    fn ask(&mut self, question: &str) -> std::io::Result<Option<String>> {
+        let mut stderr = std::io::stderr();
+        write!(stderr, "{question}")?;
+        stderr.flush()?;
+        // a signal only sets `cancel` and a read goes on after it: read beside, and watch the flag
+        let (send, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = std::io::stdin()
+                .read_line(&mut line)
+                .map(|n| (n > 0).then_some(line));
+            let _ = send.send(read);
+        });
+        let read = loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                break Ok(None);
+            }
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Ok(read) => break read,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break Ok(None),
+            }
+        };
+        match read {
+            Ok(Some(mut line)) => {
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                Ok(Some(line))
+            }
+            other => {
+                // nothing ended the line of the question
+                let _ = writeln!(stderr);
+                other
+            }
+        }
+    }
+}
+
 fn new_script(name: &str, user: bool, harness: &str, force: bool) -> ExitCode {
     let host = Host::user();
     // a harness nobody defines is most likely a typo
@@ -309,9 +372,19 @@ fn new_script(name: &str, user: bool, harness: &str, force: bool) -> ExitCode {
     }
 }
 
+fn selection_on_stdin(args: &RunArgs) -> bool {
+    args.selection_file
+        .as_ref()
+        .is_some_and(|file| file.as_os_str() == "-")
+}
+
 /// The request of `run` and `show`; an error is the exit code after its message.
 fn request(args: &RunArgs) -> Result<Request, ExitCode> {
     let selection = match &args.selection_file {
+        Some(_) if selection_on_stdin(args) => match std::io::read_to_string(std::io::stdin()) {
+            Ok(text) => Some(text),
+            Err(e) => return Err(fail(format!("standard input: {e}"))),
+        },
         Some(file) => match std::fs::read_to_string(file) {
             Ok(text) => Some(text),
             Err(e) => return Err(fail(format!("{}: {e}", file.display()))),
@@ -398,7 +471,20 @@ fn run_script(args: RunArgs) -> ExitCode {
     };
     let mut host = Host::user();
     host.events = !args.no_events;
-    let outcome = run::run(&request, &host, &cancel.flag);
+    let interactive = asks(
+        args.no_input,
+        selection_on_stdin(&args),
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+    );
+    let outcome = if interactive {
+        let mut terminal = Terminal {
+            cancel: cancel.flag.clone(),
+        };
+        run::run_prompting(&request, &host, &cancel.flag, &mut terminal)
+    } else {
+        run::run(&request, &host, &cancel.flag)
+    };
     let signal = cancel.signal.load(Ordering::SeqCst);
     report_run(&request.script, &outcome, args.json, signal)
 }
@@ -447,4 +533,18 @@ fn report_run(script: &str, outcome: &Outcome, json: bool, signal: usize) -> Exi
         // 128 and the number of the signal
         Status::Cancelled => 128 + signal as u8,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asks;
+
+    #[test]
+    fn asks_only_with_both_terminals_and_leave_to_ask() {
+        assert!(asks(false, false, true, true));
+        assert!(!asks(true, false, true, true), "--no-input");
+        assert!(!asks(false, true, true, true), "--selection-file -");
+        assert!(!asks(false, false, false, true), "stdin");
+        assert!(!asks(false, false, true, false), "stderr");
+    }
 }
