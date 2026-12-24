@@ -134,6 +134,7 @@ The crontab of that user (`crontab -e`), Mondays at 06:00. Replace `<hash>` with
 - **Login:** the variable in `todo-report.env`.
 - A run that starts while the last one of the same script still runs is refused (exit code 6).
 - In a crontab line a `%` ends the command; write `\%`.
+- **Security:** the hash in the crontab line pins the script, and the wrapper runs it `--triggered`. Keep `todo-report.env` at mode `0600`. See [Security](#security).
 
 ## systemd timer
 
@@ -179,6 +180,7 @@ systemctl --user list-timers todo-report.timer
 - **Logs:** `records.jsonl`, `stderr.log` and `runs.log` of the wrapper; the line about a failure is also in `journalctl --user -u todo-report.service`.
 - **Login:** the wrapper reads `todo-report.env`, so the unit needs no `Environment=` and the token is not in the unit file.
 - Stopping the unit sends SIGTERM: the run ends `cancelled` (143) with its harness.
+- **Security:** the hash in `ExecStart` pins the script, and the wrapper runs it `--triggered`. A user unit has all the rights of that user outside what the runner limits. See [Security](#security).
 
 ## GitHub Actions
 
@@ -267,6 +269,7 @@ jobs:
 - **Login:** the secret is in the environment of the run step only. A secret that is not set gives an empty variable, and the run ends `error`.
 - **Versions:** pin `claude`, `agent-scripts` and the actions, and update them on purpose.
 - Start it only from events that outsiders cannot cause, as `schedule` and `workflow_dispatch` here. Never write `${{ github.event... }}` into a `run:` line; pass such a value through `env:` and give it to the script as `--input name="$VALUE"`.
+- **Security:** the job has only `contents: read` and keeps no git token in the checkout; the script runs `--triggered` with its hash pinned in the workflow, so protect that file with a review. See [Security](#security).
 
 ## Security
 
