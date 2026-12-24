@@ -219,6 +219,34 @@ fn a_run_in_a_repository_writes_one_run() {
 }
 
 #[test]
+fn a_long_run_has_progress_until_its_end() {
+    let s = Setup::repository();
+    let env = [
+        ("AGENT_SCRIPTS_PROGRESS_MS", "200"),
+        ("FAKE_SLEEP_MS", "2000"),
+    ];
+    let out = s.run(&s.script(""), &[], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    // every line is checked against the schema
+    let events = s.events();
+    let types = types(&events);
+    let (start, rest) = types.split_at(2);
+    let (progress, end) = rest.split_at(rest.len() - 2);
+    assert_eq!(start, ["run.started", "task.started"]);
+    assert_eq!(end, ["task.finished", "run.finished"]);
+    assert!(progress.len() >= 2, "{types:?}");
+    assert!(progress.iter().all(|t| *t == "progress"), "{types:?}");
+    for event in &events[2..events.len() - 2] {
+        assert_eq!(
+            (&event["task"], &event["done"], &event["total"]),
+            (&events[1]["task"], &json!(0), &json!(1)),
+            "{event}"
+        );
+    }
+}
+
+#[test]
 fn the_end_has_the_status_of_the_run() {
     for (front, env, code, outcome, reason) in [
         ("", ("FAKE_EXIT", "1"), 4, "failed", "error"),

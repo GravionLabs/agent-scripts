@@ -328,6 +328,7 @@ These limits keep an injected agent inside `{dir}`; they do not make what it wri
 A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format, version 1, to `<git-common-dir>/.agents/events/<run>.jsonl`. The core schema is kept in [`schema/agent-events/`](../schema/agent-events/).
 
 - The events are `run.started` (the script name as subject and title, the harness, the model, the process id), `task.started` and `task.finished` of one task `script`, and `run.finished`. They never hold the prompt or the answer. A harness or model id over 256 bytes is left out.
+- While the harness runs, a `progress` of the task `script` (`done` 0, `total` 1: the runner cannot tell how far the agent is) is written whenever the last event is 5 minutes old, so a reader does not take a long run for an abandoned one; none is written after the harness ended. `AGENT_SCRIPTS_PROGRESS_MS` shortens the interval, in milliseconds, for tests; a value that is not a positive number, or a longer one, leaves it at 5 minutes.
 - Nothing is written outside a git working tree, with `--no-events`, or for a run refused before the script is read (unknown or invalid script, another SHA-256). Other refusals are written.
 
 | Status      | `outcome`   | `reason`    |

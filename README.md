@@ -162,7 +162,7 @@ The command line checks no trust: it runs the file you name. A host that starts 
 
 ### Events
 
-A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format to `<git-common-dir>/.agents/events/<run>.jsonl`, which displays such as the Runs view of poimen read. It holds `run.started` (the script name as the title, the harness, the model, the process id), one task for the script, `task.finished` and `run.finished`; never the prompt or the answer. Outside a git working tree, or with `--no-events`, nothing is written.
+A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format to `<git-common-dir>/.agents/events/<run>.jsonl`, which displays such as the Runs view of poimen read. It holds `run.started` (the script name as the title, the harness, the model, the process id), one task for the script, a `progress` of it every 5 minutes while the harness runs (so a long run is not taken for an abandoned one; `AGENT_SCRIPTS_PROGRESS_MS` shortens the interval for tests), `task.finished` and `run.finished`; never the prompt or the answer. Outside a git working tree, or with `--no-events`, nothing is written.
 
 | Status      | `outcome`   | `reason`    |
 | ----------- | ----------- | ----------- |

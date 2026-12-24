@@ -371,7 +371,7 @@ fn run_with(
         // the time somebody takes to answer is not part of the run
         started = Instant::now();
     }
-    let events = host
+    let mut events = host
         .events
         .then(|| {
             Events::start(
@@ -383,6 +383,11 @@ fn run_with(
             )
         })
         .flatten();
+    let mut progress = || {
+        if let Some(events) = &mut events {
+            events.tick();
+        }
+    };
     let mut outcome = match asked {
         Some(_) if cancel.load(Ordering::SeqCst) => Outcome::new(Status::Cancelled, None),
         Some(Err(reason)) => {
@@ -390,7 +395,7 @@ fn run_with(
             outcome.usage = true;
             outcome
         }
-        _ => execute(&script, id, request, host, cancel),
+        _ => execute(&script, id, request, host, cancel, &mut progress),
     };
     outcome.events_warning = events.and_then(|events| events.finish(&outcome));
     outcome.warnings = script.warnings;
@@ -492,6 +497,7 @@ fn execute(
     request: &Request,
     host: &Host,
     cancel: &AtomicBool,
+    running: &mut dyn FnMut(),
 ) -> Outcome {
     let prepared = match prepare(script, request, host) {
         Ok(prepared) => prepared,
@@ -506,6 +512,7 @@ fn execute(
         &prepared.dir,
         &prepared.argv,
         prepared.target,
+        running,
     );
     outcome.record.dropped_tools = prepared.dropped;
     outcome
@@ -612,7 +619,7 @@ fn prepare(script: &Script, request: &Request, host: &Host) -> Result<Prepared, 
 }
 
 /// Starts the harness with `argv` in `dir` and applies the output `target` (the file, and whether
-/// to append).
+/// to append). `running` is called while the harness runs.
 #[allow(clippy::too_many_arguments)] // the parts of one run that `prepare` has settled
 fn start(
     script: &Script,
@@ -623,6 +630,7 @@ fn start(
     dir: &Path,
     argv: &[String],
     target: Option<(PathBuf, bool)>,
+    running: &mut dyn FnMut(),
 ) -> Outcome {
     // held until the end of the run
     let _lock = match lock(host.state_dir.as_deref(), id) {
@@ -634,7 +642,7 @@ fn start(
     if cancel.load(Ordering::SeqCst) {
         return Outcome::new(Status::Cancelled, None);
     }
-    let finished = match process::run(argv, dir, search, script.timeout, cancel) {
+    let finished = match process::run(argv, dir, search, script.timeout, cancel, running) {
         Ok(finished) => finished,
         Err(e) => return Outcome::new(Status::Failed, Some(e)),
     };

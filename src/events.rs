@@ -1,14 +1,15 @@
 //! The agent-events run of a script run (GravionLabs/agent-events: `SPEC.md` and the `jsonl-file`
 //! binding): `<git-common-dir>/.agents/events/<run>.jsonl` with the start of the run, one task for
-//! the script and the end of both; `AGENT_EVENTS_DIR` names another directory. Outside a git
-//! working tree there is none. Nothing of the prompt or of the answer is written. A failure never reaches the run: it is kept as a warning.
+//! the script, its progress while the harness runs and the end of both; `AGENT_EVENTS_DIR` names
+//! another directory. Outside a git working tree there is none. Nothing of the prompt or of the
+//! answer is written. A failure never reaches the run: it is kept as a warning.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -20,6 +21,9 @@ use crate::run::{Blocked, Outcome, Status};
 const TASK: &str = "script";
 /// A longer harness or model id stays out: a line has at most 16384 bytes.
 const MAX_ID: usize = 256;
+/// The time without an event after which a progress event is written: a reader calls a run without
+/// an end abandoned when its last event is an hour old.
+const PROGRESS: Duration = Duration::from_secs(5 * 60);
 
 /// The writer of one run file.
 pub(crate) struct Events {
@@ -29,6 +33,20 @@ pub(crate) struct Events {
     run: String,
     seq: u64,
     warning: Option<String>,
+    /// The time between progress events.
+    interval: Duration,
+    /// When the last line was written.
+    written: Instant,
+}
+
+/// [`PROGRESS`], or the shorter `given` in milliseconds (`AGENT_SCRIPTS_PROGRESS_MS`, for tests).
+/// Anything but a positive number is ignored.
+fn interval(given: Option<&OsStr>) -> Duration {
+    given
+        .and_then(OsStr::to_str)
+        .and_then(|ms| ms.parse().ok())
+        .filter(|&ms| ms > 0)
+        .map_or(PROGRESS, |ms| PROGRESS.min(Duration::from_millis(ms)))
 }
 
 /// The directory of the run files of a run in `dir`; `None` outside a git working tree. It is
@@ -146,6 +164,8 @@ impl Events {
             run,
             seq: 0,
             warning,
+            interval: interval(std::env::var_os("AGENT_SCRIPTS_PROGRESS_MS").as_deref()),
+            written: Instant::now(),
         };
         let subject = json!({
             "kind": "agent-scripts.script",
@@ -178,6 +198,18 @@ impl Events {
             json!({ "task": TASK, "subject": subject }),
         );
         Some(events)
+    }
+
+    /// Writes the progress of the task when the last line is as old as the interval. It is called
+    /// while the harness runs. The runner cannot tell how far the agent is: none of one is done.
+    pub(crate) fn tick(&mut self) {
+        if self.written.elapsed() >= self.interval {
+            self.write(
+                "progress",
+                "info",
+                json!({ "task": TASK, "done": 0, "total": 1 }),
+            );
+        }
     }
 
     /// Writes the end of the task and of the run; returns the warning of the run's events. The
@@ -224,6 +256,7 @@ impl Events {
     /// Appends one event as one line in a single write.
     fn write(&mut self, kind: &str, tone: &str, mut event: Value) {
         let Some(file) = &mut self.file else { return };
+        self.written = Instant::now();
         self.seq += 1;
         event["v"] = json!(1);
         event["seq"] = json!(self.seq);
@@ -270,6 +303,16 @@ mod tests {
     }
 
     #[test]
+    fn the_interval_can_only_be_shortened() {
+        let given = |text: &str| interval(Some(OsStr::new(text)));
+        assert_eq!(interval(None), Duration::from_secs(300));
+        assert_eq!(given("250"), Duration::from_millis(250));
+        for ignored in ["", "0", "-1", "1.5", "5s", "300001", "18446744073709551615"] {
+            assert_eq!(given(ignored), PROGRESS, "{ignored:?}");
+        }
+    }
+
+    #[test]
     fn nothing_follows_a_failed_write() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("r.jsonl");
@@ -281,9 +324,15 @@ mod tests {
             run: "r".into(),
             seq: 0,
             warning: None,
+            interval: Duration::ZERO,
+            written: Instant::now(),
         };
-        events.write("progress", "info", json!({}));
+        // the progress of a long run is the line that fails
+        events.tick();
         assert!(events.file.is_none());
+        assert_eq!(events.seq, 1);
+        events.tick();
+        assert_eq!(events.seq, 1);
         let ended = Outcome::new(Status::Ok, None);
         let warning = events.finish(&ended).expect("a warning");
         assert!(warning.contains("r.jsonl"), "{warning}");

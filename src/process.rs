@@ -146,13 +146,15 @@ fn mark() -> String {
 
 /// Runs `argv` in `dir` with no input until it ends, `timeout` passes or `cancel` is set. When it
 /// returns, the process tree has ended. With `search` the program is looked up there, and it is the
-/// `PATH` of the process. An error means that the program did not run.
+/// `PATH` of the process. `running` is called again and again while the process runs. An error means
+/// that the program did not run.
 pub(crate) fn run(
     argv: &[String],
     dir: &Path,
     search: Option<&OsStr>,
     timeout: Duration,
     cancel: &AtomicBool,
+    running: &mut dyn FnMut(),
 ) -> Result<Finished, String> {
     let (program, args) = argv.split_first().ok_or("the harness has no command")?;
     let mut command = Command::new(resolve(program, search)?);
@@ -195,6 +197,7 @@ pub(crate) fn run(
             break Ok(End::TimedOut);
         }
         tree.watch();
+        running();
         std::thread::sleep(POLL);
     };
     // also after a normal end: nothing of the run stays behind
