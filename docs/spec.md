@@ -58,7 +58,7 @@ An input is a mapping (`{}` is a required input) with these keys:
 
 An input name is `[a-z][a-z0-9_]*` and is not the name of a built-in variable (`file`, `selection`, `dir`).
 
-[`schema/agent-script.schema.json`](../schema/agent-script.schema.json) is the JSON Schema (2020-12) of the frontmatter. The checks it cannot express are part of this specification all the same: the YAML itself, the body and its placeholders, the file name, the other files of the directory, the containment of `output.path` and the `2h` limit.
+[`schema/agent-script.schema.json`](../schema/agent-script.schema.json) is the JSON Schema (2020-12) of the frontmatter. The checks it cannot express are part of this specification all the same: the YAML itself, the body and its placeholders, the file name, the other files of the directory, the placeholders and the containment of `output.path` and the `2h` limit.
 
 ### Validation and tolerance
 
@@ -72,14 +72,13 @@ A script is **invalid** and never runs when
 - a key has a value that the tables above do not allow;
 - `name` is absent and the file name without `.md` is not a valid name;
 - the body is empty or has a placeholder that is neither built-in nor a declared input;
+- `output.path` has a placeholder that is neither built-in nor a declared input, or ends with `/` or `\`;
 - the target is `file` or `append` and `path` is missing or does not name a file inside `{dir}`;
 - another file of the same directory has the same `name` (both are invalid). A file whose name is unknown (broken frontmatter, an invalid `name`) makes no other file a duplicate.
 
 An invalid script reports every reason found, each with its key (`frontmatter`, `body`, `name` or `file` for a problem of no single key). Invalid scripts do not stop the other scripts of a directory.
 
 An **unknown key**, at the top level, in an input or in `output`, is kept and gives a warning. It does not make the script invalid.
-
-The placeholders of `output.path` are not checked by validation: an unknown one refuses the run.
 
 ### Variables and escaping
 
@@ -278,7 +277,7 @@ The prompt is one argument, so the system may refuse a long one before the 256 K
 
 ## Output targets
 
-`output.target` is `show` (the default), `file`, `append` or `replace`. `output.path`, when present, is a non-empty string for every target: `{ target: show, path: "" }` makes a script invalid.
+`output.target` is `show` (the default), `file`, `append` or `replace`. `output.path`, when present, is a non-empty string for every target: `{ target: show, path: "" }` makes a script invalid. So do, for every target, a path that ends with `/` or `\` and a placeholder that is neither built-in nor a declared input.
 
 The target applies only when the status is `ok`. `path` is relative to `{dir}` (or starts with `{dir}`), may use the placeholders, and is not used by `show` and `replace`.
 
@@ -289,7 +288,7 @@ The target applies only when the status is `ok`. `path` is relative to `{dir}` (
 | `append`  | the text is appended to the file at `path`, which is created when missing                      |
 | `replace` | the text replaces `{selection}` in `{file}`; only a host that offers it applies it, itself. The command line refuses such a script |
 
-- `path` must name a file inside `{dir}`: not absolute, no `..` above it. This is checked on the text before the harness starts, and against symlinks when the file is written. A trailing separator is ignored (`out/` writes the file `out`).
+- `path` must name a file inside `{dir}`: not absolute, no `..` above it. This is checked on the text before the harness starts, and against symlinks when the file is written. A trailing separator that only the values of the placeholders bring (`out/{x}` with an empty `x`) is ignored and writes the file `out`.
 - Missing parent directories are created.
 - `append` follows a symlink that stays inside `{dir}`, and refuses a file with more than one hard link.
 - When the harness succeeded and the target fails, the status is `error`, `outputError` says why and `text` stays set.
