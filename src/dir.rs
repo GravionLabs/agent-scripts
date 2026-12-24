@@ -133,7 +133,8 @@ pub(crate) fn explain_link(file: &Path, e: io::Error) -> io::Error {
 }
 
 /// Whether `path` counts as a file of its directory: a file, also through a link, or a link that
-/// cannot be followed. Such a link is read, so it is listed as invalid and hides no user script.
+/// cannot be followed. Such a link is read, so it is listed as invalid and, in a project, replaces
+/// the user script of the same name.
 fn is_file_or_broken_link(path: &Path) -> bool {
     std::fs::metadata(path).map_or_else(|_| path.is_symlink(), |m| m.is_file())
 }
