@@ -122,7 +122,7 @@ A new format is introduced in one pull request that records the decision as an A
 - A name used both by a script of `.agents/scripts` and by a workflow of `.github/workflows` makes both listed entries invalid and refuses a run by that name. It does not make either file invalid: by its path, each one still validates and runs.
 - The list is sorted by name.
 
-A file is read by its place: a `*.md` whose path, as written, ends in `.github/workflows/<file>` is a gh-aw file, every other file an agent script.
+A file is read by its place: any file directly in a `.github/workflows` directory, by its path as written and whatever its extension, is read as a gh-aw file (so `validate` and `run <path>` read `.github/workflows/x.txt` as one), every other file as an agent script. Discovery takes only the `*.md` files.
 
 ## Command line
 
@@ -251,6 +251,8 @@ The prompt is one argument, so the system may refuse a long one before the 256 K
 
 ## Output targets
 
+`output.target` is `show` (the default), `file`, `append` or `replace`. `output.path`, when present, is a non-empty string for every target: `{ target: show, path: "" }` makes a script invalid.
+
 The target applies only when the status is `ok`. `path` is relative to `{dir}` (or starts with `{dir}`), may use the placeholders, and is not used by `show` and `replace`.
 
 | Target    | Effect                                                                                         |
@@ -270,7 +272,7 @@ The target applies only when the status is `ok`. `path` is relative to `{dir}` (
 `run --triggered` (`Request::triggered`) is for a run that nobody started and nobody watches, such as a scheduled one. The runner enforces the limits below or refuses the run; it never falls back to the limits of a manual run. The runner itself starts nothing: cron, timers, CI and hosts do.
 
 - **Harness:** only a definition with a list of tools for triggered runs. The built-in `claude` has one; it needs `claude` 2.1.259 or later (an older one rejects the flags, so the run is an `error`). `copilot` has none, and `config.json` cannot set one. A library host can pass a definition with its own.
-- **Tools:** the tools of the script that are on the list, for `claude` `Read`, `Grep`, `Glob`, `Edit` and `Write`; a trigger never adds one. A rule that cannot be proven to stay inside `{dir}` is dropped: a scope is a relative path or glob without `..` (`Edit(docs/**)`), or the same below `{dir}`; `Grep` and `Glob` take no scope. A scope limits writing; reading is open in all of `{dir}`. `Edit` rules cover `Write`, so the write scopes of both count for both. Dropped entries are in `droppedTools`, on standard error and in the events.
+- **Tools:** the tools of the script that are on the list, for `claude` `Read`, `Grep`, `Glob`, `Edit` and `Write`; a trigger never adds one. A rule that cannot be proven to stay inside `{dir}` is dropped: a scope is a relative path or glob without `..` (`Edit(docs/**)`), or the same below `{dir}` written as an absolute path of a permission rule, with two leading slashes and `{dir}` with its symlinks resolved (`Edit(//home/me/repo/docs/**)`; on Windows `//c/…` for drive `C:`). A path with one leading slash is dropped. `{dir}` is not expanded in `tools`: in `Edit({dir}/docs/**)` it is taken as written, as part of a relative path. `Grep` and `Glob` take no scope. A scope limits writing; reading is open in all of `{dir}`. `Edit` rules cover `Write`, so the write scopes of both count for both. Dropped entries are in `droppedTools`, on standard error and in the events.
 - **Directory:** `{dir}` is used with its symlinks resolved, and the file tools stay inside it. Refused: the home directory or one that contains it; a directory that contains or lies in the configuration of poimen, the runner or `claude`; a path that cannot be written into a permission rule (`*`, `?`, `[`, `]`, `{`, `}`, a control character, a backslash on Unix, a Windows network path).
 - **Never written**, by the agent or an output target: a path with a component `.git`, `.agents`, `.claude`, `.poimen`, `.vscode`, `.github`, `.husky`, `.envrc`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`, at any depth and in any case. In a directory whose own path has such a component the writing tools are dropped.
 - **No settings:** in place of `isolateArgs`, `claude` gets `--restricted --safe-mode --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --permission-mode dontAsk --permission-prompts none --output-format json`, and the permission rules of the runner with `--settings` instead of `allowToolArgs`. No hooks, plugins, skills, memory files, allow rules or MCP servers of the user or the repository apply. Settings managed by an administrator do.
