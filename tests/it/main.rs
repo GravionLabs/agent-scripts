@@ -7,4 +7,5 @@ mod events;
 mod fixtures;
 mod gh_aw;
 mod run;
+mod show;
 mod triggered;

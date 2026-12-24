@@ -39,7 +39,7 @@ pub(crate) fn resolve(dir: &Path, path: &str) -> Result<PathBuf, String> {
 
 /// Checks that what exists of `file` lies inside `dir`. Returns the path to open: the resolved one
 /// when `file` exists, so what was checked is what is opened.
-fn contained(dir: &Path, file: &Path) -> Result<PathBuf, String> {
+pub(crate) fn contained(dir: &Path, file: &Path) -> Result<PathBuf, String> {
     let root = dir
         .canonicalize()
         .map_err(|e| format!("{}: {e}", dir.display()))?;

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use agent_scripts::dir::{self, Entry, Loaded};
-use agent_scripts::format::{Issue, Kind};
-use agent_scripts::run::{self, Host, Request, Status};
+use agent_scripts::format::{self, Issue, Kind};
+use agent_scripts::harness;
+use agent_scripts::run::{self, Host, Outcome, Plan, Request, Status};
 use clap::{Args, Parser, Subcommand};
 
 /// Run agent scripts: saved agent calls as Markdown files with YAML frontmatter.
@@ -24,6 +25,29 @@ enum Command {
     /// Exit codes: 0 ok, 2 usage error, 3 the harness could not be started, 4 error, 5 timeout,
     /// 6 refused, 130 and 143 cancelled by SIGINT and SIGTERM.
     Run(RunArgs),
+    /// Print what `run` would do, and do nothing of it.
+    ///
+    /// The argv of the harness, the working directory, the timeout, the output target and the
+    /// expanded prompt. It starts no process, writes no file and takes no lock. Its failures and
+    /// exit codes are those of `run` before the harness starts.
+    Show(RunArgs),
+    /// Write a new script from a template.
+    ///
+    /// The file is `.agents/scripts/<name>.md` in the root of the repository that holds the current
+    /// directory. Exit code 2 when nothing was written.
+    New {
+        /// The name of the script: lowercase letters, digits and `-`.
+        name: String,
+        /// Write it to the user scripts directory instead.
+        #[arg(long)]
+        user: bool,
+        /// The harness of the script.
+        #[arg(long, value_name = "ID", default_value = format::DEFAULT_HARNESS)]
+        harness: String,
+        /// Overwrite an existing file.
+        #[arg(long)]
+        force: bool,
+    },
     /// Check a script file; exit code 2 with the reasons when it is invalid.
     Validate {
         /// The script file.
@@ -88,6 +112,13 @@ const REFUSED: u8 = 6;
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Command::Run(args)) => run_script(args),
+        Some(Command::Show(args)) => show(args),
+        Some(Command::New {
+            name,
+            user,
+            harness,
+            force,
+        }) => new_script(&name, user, &harness, force),
         Some(Command::Validate { path }) => validate(&path),
         Some(Command::List { dir }) => list(dir.as_deref().unwrap_or(Path::new("."))),
         None => ExitCode::SUCCESS,
@@ -257,25 +288,106 @@ fn for_terminal(text: &str, terminal: bool) -> String {
         .collect()
 }
 
-fn run_script(args: RunArgs) -> ExitCode {
+fn new_script(name: &str, user: bool, harness: &str, force: bool) -> ExitCode {
+    let host = Host::user();
+    // a harness nobody defines is most likely a typo
+    if let Err(e) = harness::find(harness, &[], host.config_file.as_deref()) {
+        return fail(e);
+    }
+    let root = dir::project_root(Path::new("."));
+    let place = match (user, &host.user_scripts) {
+        (false, _) => dir::Place::Project(&root),
+        (true, Some(directory)) => dir::Place::User(directory),
+        (true, None) => return fail("there is no user config directory".into()),
+    };
+    match dir::create(place, name, harness, force) {
+        Ok(file) => {
+            out(&clean(&file.display().to_string()));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// The request of `run` and `show`; an error is the exit code after its message.
+fn request(args: &RunArgs) -> Result<Request, ExitCode> {
     let selection = match &args.selection_file {
         Some(file) => match std::fs::read_to_string(file) {
             Ok(text) => Some(text),
-            Err(e) => return fail(format!("{}: {e}", file.display())),
+            Err(e) => return Err(fail(format!("{}: {e}", file.display()))),
         },
-        None => args.selection,
+        None => args.selection.clone(),
     };
-    let request = Request {
-        script: args.script,
-        dir: args.dir.unwrap_or_else(|| PathBuf::from(".")),
-        file: args.file,
+    Ok(Request {
+        script: args.script.clone(),
+        dir: args.dir.clone().unwrap_or_else(|| PathBuf::from(".")),
+        file: args.file.clone(),
         selection,
-        inputs: args.inputs.into_iter().collect(),
-        expect_sha256: args.expect_sha256,
+        inputs: args.inputs.iter().cloned().collect(),
+        expect_sha256: args.expect_sha256.clone(),
         triggered: args.triggered,
         event: None,
         // a shell starts the CLI, so its `PATH` is the one of the login
         path: None,
+    })
+}
+
+fn warn_run(script: &str, warnings: &[Issue]) {
+    for warning in warnings {
+        let line = format!("{script}: warning: {warning}");
+        let _ = writeln!(std::io::stderr(), "{}", clean(&line));
+    }
+}
+
+fn warn_dropped(tools: &[String]) {
+    if !tools.is_empty() {
+        let tools = tools.join(", ");
+        let line = format!("warning: not given to a triggered run: {tools}");
+        let _ = writeln!(std::io::stderr(), "{}", clean(&line));
+    }
+}
+
+fn show(args: RunArgs) -> ExitCode {
+    let request = match request(&args) {
+        Ok(request) => request,
+        Err(code) => return code,
+    };
+    match run::plan(&request, &Host::user()) {
+        Ok(plan) => {
+            warn_run(&request.script, &plan.warnings);
+            warn_dropped(&plan.dropped_tools);
+            if args.json {
+                out(&plan.to_json().to_string());
+            } else {
+                print_plan(&plan);
+            }
+            ExitCode::SUCCESS
+        }
+        // nothing was started, so there is no signal to name
+        Err(outcome) => report_run(&request.script, &outcome, args.json, 0),
+    }
+}
+
+/// The plan as text: one line per part, then the prompt.
+fn print_plan(plan: &Plan) {
+    let terminal = std::io::stdout().is_terminal();
+    let argv = serde_json::Value::from(plan.argv.clone()).to_string();
+    out(&format!("argv: {}", for_terminal(&argv, terminal)));
+    out(&clean(&format!("dir: {}", plan.dir.display())));
+    out(&format!("timeout: {} s", plan.timeout.as_secs()));
+    let mut output = format!("output: {}", plan.target.as_str());
+    if let Some(path) = &plan.output_path {
+        output = format!("{output} {}", path.display());
+    }
+    out(&clean(&output));
+    out("prompt:");
+    out(&for_terminal(&plan.prompt, terminal));
+}
+
+fn run_script(args: RunArgs) -> ExitCode {
+    let request = match request(&args) {
+        Ok(request) => request,
+        Err(code) => return code,
     };
     let cancel = match on_signals() {
         Ok(cancel) => cancel,
@@ -287,11 +399,13 @@ fn run_script(args: RunArgs) -> ExitCode {
     let mut host = Host::user();
     host.events = !args.no_events;
     let outcome = run::run(&request, &host, &cancel.flag);
+    let signal = cancel.signal.load(Ordering::SeqCst);
+    report_run(&request.script, &outcome, args.json, signal)
+}
 
-    for warning in &outcome.warnings {
-        let line = format!("{}: warning: {warning}", request.script);
-        let _ = writeln!(std::io::stderr(), "{}", clean(&line));
-    }
+/// Prints a run and returns its exit code; `signal` cancelled it.
+fn report_run(script: &str, outcome: &Outcome, json: bool, signal: usize) -> ExitCode {
+    warn_run(script, &outcome.warnings);
     let mut stderr = std::io::stderr();
     let harness = for_terminal(&outcome.stderr, stderr.is_terminal());
     let _ = stderr.write_all(harness.as_bytes());
@@ -302,13 +416,9 @@ fn run_script(args: RunArgs) -> ExitCode {
         let _ = writeln!(stderr, "{}", clean(&format!("warning: {warning}")));
     }
     let record = &outcome.record;
-    if !record.dropped_tools.is_empty() {
-        let tools = record.dropped_tools.join(", ");
-        let line = format!("warning: not given to a triggered run: {tools}");
-        let _ = writeln!(stderr, "{}", clean(&line));
-    }
+    warn_dropped(&record.dropped_tools);
     let mut stdout = std::io::stdout();
-    if args.json {
+    if json {
         out(&record.to_json().to_string());
     } else {
         let terminal = stdout.is_terminal();
@@ -335,6 +445,6 @@ fn run_script(args: RunArgs) -> ExitCode {
         Status::Refused if outcome.usage => INVALID,
         Status::Refused => REFUSED,
         // 128 and the number of the signal
-        Status::Cancelled => 128 + cancel.signal.load(Ordering::SeqCst) as u8,
+        Status::Cancelled => 128 + signal as u8,
     })
 }
