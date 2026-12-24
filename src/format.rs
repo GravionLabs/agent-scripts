@@ -304,18 +304,10 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
     if prompt.is_empty() {
         p.error("body", "empty: the body is the prompt");
     }
-    for placeholder in expand::placeholders(prompt) {
-        if !expand::BUILTINS.contains(&placeholder) && !declared.iter().any(|d| d == placeholder) {
-            let issue = Issue::new(
-                "body",
-                format!(
-                    "unknown placeholder {{{placeholder}}}; write {{{{ and }}}} for literal braces"
-                ),
-            );
-            if !p.errors.contains(&issue) {
-                p.errors.push(issue);
-            }
-        }
+    p.placeholders("body", prompt, &declared);
+    // after all keys: `inputs` may stand below `output`
+    if let Some(path) = &output.path {
+        p.placeholders("output.path", path, &declared);
     }
 
     match (name, harness) {
@@ -433,6 +425,25 @@ struct Parser {
 impl Parser {
     fn error(&mut self, key: impl Into<String>, reason: impl Into<String>) {
         self.errors.push(Issue::new(key, reason));
+    }
+
+    /// Reports every placeholder of `template` that is neither built in nor declared, each once.
+    fn placeholders(&mut self, key: &str, template: &str, declared: &[String]) {
+        for placeholder in expand::placeholders(template) {
+            if !expand::BUILTINS.contains(&placeholder)
+                && !declared.iter().any(|d| d == placeholder)
+            {
+                let issue = Issue::new(
+                    key,
+                    format!(
+                        "unknown placeholder {{{placeholder}}}; write {{{{ and }}}} for literal braces"
+                    ),
+                );
+                if !self.errors.contains(&issue) {
+                    self.errors.push(issue);
+                }
+            }
+        }
     }
 
     fn unknown(&mut self, extra: &mut Mapping, at: &str, key: &str, value: &Value) {
@@ -568,6 +579,14 @@ impl Parser {
                 "path" => out.path = self.non_empty("output.path", value),
                 _ => self.unknown(&mut out.extra, &format!("output.{key}"), key, value),
             }
+        }
+        if let Some(path) = &out.path
+            && path.ends_with(['/', '\\'])
+        {
+            self.error(
+                "output.path",
+                format!("{path:?} ends with a separator, so it names no file"),
+            );
         }
         if target_ok && matches!(out.target, Target::File | Target::Append) {
             match &out.path {
