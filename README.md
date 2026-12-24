@@ -6,6 +6,8 @@ An agent script is a prompt with a harness, a model, the tools the agent may use
 
 This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It parses, validates, lists and runs scripts (`validate`, `list`, `run`).
 
+The sections below are an overview. The details are in the specification, [`docs/spec.md`](docs/spec.md).
+
 ## Format
 
 One Markdown file per script: YAML frontmatter between `---` lines, then the prompt as the body. This is `summarize-file.md`:

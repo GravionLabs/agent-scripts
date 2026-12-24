@@ -1,0 +1,349 @@
+# Specification of agent scripts
+
+This is the normative specification of agent scripts: the file format, discovery, the command line, harness definitions, output targets and the run of events. It describes **`format` 1**. Why this repository owns it is [ADR 0001](adr/0001-agent-scripts-owns-its-specification.md).
+
+A change of behavior updates this file in the same pull request. Where the code and this file differ, one of them has a bug.
+
+An **agent script** is one saved call of an agent with a defined result: a prompt with a harness, a model, the tools the agent may use, inputs and an output target. It has no control flow. The **runner** (the library and the `agent-scripts` binary) validates a script and runs it headless through the CLI of the harness. A **host** is a program that runs scripts through the library.
+
+## File format
+
+A script is one UTF-8 Markdown file: YAML frontmatter between `---` lines, then the prompt as the body.
+
+- The first line is `---` and the frontmatter ends at the next line that is `---`. Trailing white space on these lines and a byte order mark at the start of the file are ignored.
+- The frontmatter is a YAML mapping with string keys.
+- The body is the prompt, without the blank lines before it and the white space after it. It must not be empty.
+
+```markdown
+---
+name: summarize-file
+description: Summary of a file in five bullet points
+harness: claude
+model: sonnet
+tools: [Read]
+inputs:
+  audience:
+    description: Who reads the summary
+    default: developers
+output:
+  target: show
+timeout: 5m
+---
+
+Summarize {file} for {audience} in five bullet points.
+```
+
+### Frontmatter keys
+
+| Key           | Value                                                                     | Default                     |
+| ------------- | ------------------------------------------------------------------------- | --------------------------- |
+| `format`      | the number `1`                                                            | `1`                         |
+| `name`        | string `[a-z0-9][a-z0-9-]*`, at most 64 characters                        | the file name without `.md` |
+| `description` | string                                                                    | none                        |
+| `harness`     | non-empty string, a [harness](#harness-definitions) id                    | `claude`                    |
+| `model`       | non-empty string, a model of the harness                                  | the harness's default       |
+| `tools`       | array of non-empty strings, see [Tool limits](#tool-limits)               | `[]` (no tools)             |
+| `inputs`      | mapping of input name to input                                            | `{}`                        |
+| `output`      | mapping with `target` and `path`, see [Output targets](#output-targets)   | `{ target: show }`          |
+| `timeout`     | string: a whole number without a leading `0`, then `s`, `m` or `h`; at most `2h` | `10m`                |
+| `triggers`    | array; reserved, kept as written and not acted on                         | `[]`                        |
+
+An input is a mapping (`{}` is a required input) with these keys:
+
+| Key           | Value         | Default                                |
+| ------------- | ------------- | -------------------------------------- |
+| `description` | string        | none                                   |
+| `default`     | string        | none                                   |
+| `required`    | `true`, `false` | `true` without a `default`, else `false` |
+
+An input name is `[a-z][a-z0-9_]*` and is not the name of a built-in variable (`file`, `selection`, `dir`).
+
+[`schema/agent-script.schema.json`](../schema/agent-script.schema.json) is the JSON Schema (2020-12) of the frontmatter. The checks it cannot express are part of this specification all the same: the YAML itself, the body and its placeholders, the file name, the other files of the directory, the containment of `output.path` and the `2h` limit.
+
+### Validation and tolerance
+
+A script is valid or invalid as a whole. Nothing falls back to a default, because a dropped `tools` or `timeout` would change what the agent may do.
+
+A script is **invalid** and never runs when
+
+- the file cannot be read or is not UTF-8;
+- the frontmatter is missing, not closed, not valid YAML (a key twice in one mapping is not) or not a mapping;
+- `format` is not `1` (then nothing else is checked, because the other keys may mean something else);
+- a key has a value that the tables above do not allow;
+- `name` is absent and the file name without `.md` is not a valid name;
+- the body is empty or has a placeholder that is neither built-in nor a declared input;
+- the target is `file` or `append` and `path` is missing or does not name a file inside `{dir}`;
+- another file of the same directory has the same `name` (both are invalid). A file whose name is unknown (broken frontmatter, an invalid `name`) makes no other file a duplicate.
+
+An invalid script reports every reason found, each with its key (`frontmatter`, `body`, `name` or `file` for a problem of no single key). Invalid scripts do not stop the other scripts of a directory.
+
+An **unknown key**, at the top level, in an input or in `output`, is kept and gives a warning. It does not make the script invalid.
+
+The placeholders of `output.path` are not checked by validation: an unknown one refuses the run.
+
+### Variables and escaping
+
+| Placeholder   | Value                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| `{file}`      | the file the run is started on, as given (`--file`)                 |
+| `{selection}` | the selected text (`--selection`, `--selection-file`)               |
+| `{dir}`       | the working directory of the run, as an absolute path               |
+| `{<input>}`   | a declared input (`--input`), else its `default`, else empty        |
+
+- A placeholder is `{`, a text without braces, `}`. `{{` and `}}` are literal braces. A single brace without a partner is text. So `{}` and the braces of a JSON example are placeholders unless doubled.
+- The expansion is one pass over the template: a value that contains `{x}` is not expanded again.
+- A required input without a value refuses the run, also when the body does not use it. A built-in variable is needed only where it is used; one without a value refuses the run.
+- A value for an input the script does not declare is ignored.
+- The expanded prompt is at most 256 KiB (262 144 bytes).
+- `body` and `output.path` are expanded in the same way.
+
+The prompt is passed to the harness as one argument, never through a shell, so quotes, `$()`, `;` and newlines in a value are text. Values are data inside the prompt and are not marked up: a script that reads text of others must expect prompt injection and keep its `tools` small.
+
+### Format versions
+
+`format` versions the files; the version of the crate (semantic versioning) versions the runner. The meaning of a key of a `format` never changes.
+
+A **new `format` number** is needed for a breaking change: a key or a value changes its meaning or is removed, or a new key must not be ignored (an older runner keeps an unknown key with a warning and runs the script, so a key that limits what the agent may do cannot be added within a format). Other optional keys may be added to the current format.
+
+A new format is introduced in one pull request that records the decision as an ADR, describes the format here, adds its schema and fixtures, and teaches the runner to read it. A runner keeps reading every `format` it knew before. A runner that does not know the `format` of a file reports it as invalid and runs nothing.
+
+## Discovery
+
+| Source  | Directory                                                                |
+| ------- | ------------------------------------------------------------------------ |
+| project | `.agents/scripts/*.md` in the project root                               |
+| project | `.github/workflows/*.md` in the project root ([gh-aw](#github-agentic-workflows)) |
+| user    | `scripts/*.md` in the user config directory                              |
+
+- Each directory is read one level deep. A directory that does not exist is empty. An entry that is not a file, also a symlink whose target does not exist, is skipped.
+- The **project root** is the nearest directory at or above the given directory that has `.git`, else the given directory itself.
+- The **user config directory** is `agent-scripts` in the config directory of the platform: `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. `AGENT_SCRIPTS_CONFIG_DIR` (an absolute path; a relative one is ignored) replaces the whole directory.
+- **Precedence:** a project script replaces the user script of the same name, also when the project script is invalid, so a run never falls back to another prompt.
+- A name used both by a script of `.agents/scripts` and by a workflow of `.github/workflows` makes both invalid.
+- The list is sorted by name.
+
+A file is read by its place: a `*.md` whose path, as written, ends in `.github/workflows/<file>` is a gh-aw file, every other file an agent script.
+
+## Command line
+
+```sh
+agent-scripts validate <path>
+agent-scripts list [<dir>]
+agent-scripts run <path|name> [flags]
+```
+
+`--version` and `--help` exit 0, as does a call without a subcommand. An unknown flag or a malformed value is a usage error: exit code 2 and a message on standard error.
+
+### `validate`
+
+Checks one file, together with the other scripts of its directory. A valid script prints `<path>: valid` and exits 0. Else every reason goes to standard error and the exit code is 2, also for a file that cannot be read. Warnings go to standard error. It does not check that the harness exists or can be limited.
+
+### `list`
+
+Lists the project and user scripts for `<dir>` (default: the current directory), one line each: name, source (`project`, `user`, `project (gh-aw)`), harness, then `valid` or `invalid:` with the reasons. Warnings go to standard error. Control characters of a file are replaced by spaces. Exit code 0, or 2 when `<dir>` is no directory or a script directory cannot be read.
+
+### `run`
+
+A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a project or user script (write `./name` for such a file), anything else a **path**. A name is looked up as `list` does, for the directory of the run. A name that both an agent script and a gh-aw workflow have is refused. When several files claim a name and not all of them count as duplicates (see [Validation and tolerance](#validation-and-tolerance)), the first in file name order is taken.
+
+| Flag                     | Value                                                                       |
+| ------------------------ | --------------------------------------------------------------------------- |
+| `--dir <d>`              | the working directory, `{dir}` (default: the current directory)             |
+| `--input <k>=<v>`        | a declared input; may be repeated, the last value of a name counts          |
+| `--file <f>`             | `{file}`, passed as written                                                 |
+| `--selection <text>`     | `{selection}`; not together with `--selection-file`                         |
+| `--selection-file <f>`   | `{selection}`, read from a file (UTF-8)                                     |
+| `--json`                 | print the result record instead of the text                                 |
+| `--expect-sha256 <hash>` | refuse the script unless the SHA-256 of its content is this hex value       |
+| `--no-events`            | write no [events](#events)                                                  |
+| `--triggered`            | run with the limits of a [triggered run](#triggered-runs)                   |
+
+The runner reads the script file once: the content whose hash is compared is the content that runs. The command line checks no trust; a host that starts the scripts of a repository passes the expected hash.
+
+The harness runs in `{dir}` with no input, with the login of the user; the runner has no API key. A second run of the same file is refused while one runs, in any directory and also through another hard link. The lock is an operating system lock on the identity of the file (device and inode; Windows: volume and file index) below `locks/` of the state directory, so it goes with the process. A script that is replaced by a new file during a run counts as another one. The state directory is `agent-scripts` in the state directory of the platform (else its local data directory); `AGENT_SCRIPTS_STATE_DIR` (an absolute path) replaces it.
+
+At the `timeout`, and on cancel, the process tree of the harness ends: SIGTERM, then SIGKILL after 5 s; on Windows a job object. What the harness leaves running after it ended is ended the same way. Not found: on Linux a process that cleared its environment, left the session of the harness and lost its parent within half a second; on macOS a process that left the session and lost its parent within half a second. A runner killed with `kill -9` ends nothing on macOS and only the harness itself on Linux. SIGINT and SIGTERM cancel a run, as do SIGHUP and SIGQUIT unless they are ignored; on Windows Ctrl-C and Ctrl-Break.
+
+Without `--json` standard output is the `text` of the record. To a terminal, control characters other than newline and tab are removed from the text and from the standard error of the harness. Standard error holds the warnings, the standard error of the harness and, unless the status is `ok`, a line `<status>: <reason>`.
+
+### Result record
+
+`--json` prints one JSON object on one line:
+
+| Field          | Value                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------- |
+| `status`       | `ok`, `error`, `failed`, `timeout`, `cancelled` or `refused`                          |
+| `exitCode`     | the exit code of the harness; absent when it did not start or the runner or a signal ended it |
+| `durationMs`   | the time of the run in milliseconds                                                   |
+| `text`         | the answer: the standard output of the harness                                        |
+| `changedFiles` | see below; may be absent                                                              |
+| `outputError`  | why the output target failed; else absent                                             |
+| `droppedTools` | the tool entries a triggered run did not give to the agent; absent when none          |
+
+`changedFiles` are the paths, relative to the repository root, that git reports as modified or untracked at the end and whose content differs from the start. It reports and does not prove that the agent made the change: another process in the same tree shows there too. Changes inside submodules are not listed. The key is absent outside a git working tree, when the harness did not start, and when the run changed the git configuration (`git status` could start a program it names). The git calls of the runner fetch nothing.
+
+### Exit codes
+
+| Exit code | Status      | Meaning                                                                               |
+| --------- | ----------- | ------------------------------------------------------------------------------------- |
+| 0         | `ok`        | the harness succeeded and the output target was applied                               |
+| 2         | `refused`   | usage error: a bad flag or unreadable `--selection-file` (no record), a missing required input, a gh-aw script that needs an issue or pull request |
+| 3         | `failed`    | the harness could not be started (also: signals cannot be handled, no record)         |
+| 4         | `error`     | the harness exited non-zero or was ended by a signal the runner did not send, the output target failed, or a triggered run is blocked |
+| 5         | `timeout`   | the `timeout` of the script passed                                                    |
+| 6         | `refused`   | every other refusal; the harness was not started                                      |
+| 128 + n   | `cancelled` | signal n: 130 SIGINT, 143 SIGTERM, 129 SIGHUP, 131 SIGQUIT (Windows: 130)             |
+
+A run is refused for: an unknown or invalid script, another SHA-256, an unknown harness or one that cannot be limited, a `config.json` that cannot be understood, a value that is [not allowed](#tool-limits), a missing variable or input, a prompt over the limit, an output target or path that is not available, a directory that is none, a run of the script already running, and the limits of a triggered run.
+
+## Harness definitions
+
+A harness definition says how an agent CLI is called in print mode: headless, the prompt as an argument, the answer on standard output. `claude` and `copilot` are built in.
+
+| Field           | Arguments                                                                    | Built-in `claude`                                |
+| --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------ |
+| `command`       | the program and its fixed arguments; required                                | `claude`                                         |
+| `isolateArgs`   | keep the harness settings of the repository out; required                    | `--setting-sources user --strict-mcp-config`     |
+| `modelArgs`     | added when the script sets a model; `{model}`                                | `--model {model}`                                |
+| `maxTurnsArgs`  | added for a turn limit; `{turns}`; required for a script with one            | `--max-turns {turns}`                            |
+| `toolsArgs`     | the tools that exist, `{tools}`: the comma-joined names; required            | `--tools {tools}`                                |
+| `allowToolArgs` | repeated per tool entry, `{tool}`: the entry as written                      | `--allowedTools {tool}`                          |
+| `printArgs`     | the headless call, `{prompt}`; required                                      | `-p {prompt}`                                    |
+
+- The argv is `command`, `isolateArgs`, `modelArgs`, `maxTurnsArgs`, `toolsArgs`, `allowToolArgs` and `printArgs`, in this order. A placeholder is replaced inside an element; nothing goes through a shell.
+- A definition without `modelArgs` ignores the `model` of a script.
+- The first element of `command` is a program name, looked up in the absolute entries of `PATH`, or an absolute path. On Windows it must be an `.exe`; a `.cmd` or `.bat` file needs a shell.
+- The built-in `copilot` calls `copilot` with `--model`, `--available-tools`, `--allow-tool` and `-p`. It has no `isolateArgs`, because copilot reads `.github/copilot/settings.json` of the repository and has no flag to skip it, so **its scripts are refused**.
+
+`config.json` in the user config directory replaces a definition by its id, as a whole; definitions a library host passes replace both:
+
+```json
+{
+  "harnesses": {
+    "claude": {
+      "command": ["/opt/claude/claude"],
+      "modelArgs": ["--model", "{model}"],
+      "toolsArgs": ["--tools", "{tools}"],
+      "allowToolArgs": ["--allowedTools", "{tool}"],
+      "isolateArgs": ["--setting-sources", "user", "--strict-mcp-config"],
+      "maxTurnsArgs": ["--max-turns", "{turns}"],
+      "printArgs": ["-p", "{prompt}"]
+    }
+  }
+}
+```
+
+Each field is an array of strings; a missing one is empty, another key is ignored. A file that is not valid JSON of this shape refuses the run.
+
+A library host may give a run its own `PATH` (`Request::path`): the program and `git` are looked up there, and both get it as their `PATH`.
+
+### Isolation
+
+The harness must not read allow rules, permission modes or hooks from the repository it runs in, because they are not part of the script and could widen a tool rule. `isolateArgs` carries this. The harness settings of the user still apply, as their login does.
+
+### Tool limits
+
+`tools` is the whole permission of a script: the listed tools are the only ones that exist for the agent, and they run without a prompt. Every other tool is denied, since print mode cannot ask. An entry is a tool name of the harness (`Read`) or a rule in its syntax (`Bash(git status)`); names are not translated between harnesses. `toolsArgs` gets the names (the part before `(`, each once), `allowToolArgs` the entries. An empty `tools` passes the form of "no tools" (`--tools ""`).
+
+There is no key for the permission mode. A model, a tool entry or a tool name that is empty, starts with `-` or contains `bypassPermissions` refuses the run. A prompt that starts with `-` or is `bypassPermissions` gets a line break before it.
+
+The prompt is one argument, so the system may refuse a long one before the 256 KiB limit (Linux: 128 KiB; Windows: 32 767 characters for the whole command line); the status is then `failed`.
+
+## Output targets
+
+The target applies only when the status is `ok`. `path` is relative to `{dir}` (or starts with `{dir}`), may use the placeholders, and is not used by `show` and `replace`.
+
+| Target    | Effect                                                                                         |
+| --------- | ---------------------------------------------------------------------------------------------- |
+| `show`    | the text is printed (a host shows it)                                                          |
+| `file`    | the text is written to a new file at `path`; an existing file is never overwritten             |
+| `append`  | the text is appended to the file at `path`, which is created when missing                      |
+| `replace` | the text replaces `{selection}` in `{file}`; only a host that offers it applies it, itself. The command line refuses such a script |
+
+- `path` must name a file inside `{dir}`: not absolute, no `..` above it. This is checked on the text before the harness starts, and against symlinks when the file is written. A trailing separator is ignored (`out/` writes the file `out`).
+- Missing parent directories are created.
+- `append` follows a symlink that stays inside `{dir}`, and refuses a file with more than one hard link.
+- When the harness succeeded and the target fails, the status is `error`, `outputError` says why and `text` stays set.
+
+## Triggered runs
+
+`run --triggered` (`Request::triggered`) is for a run that nobody started and nobody watches, such as a scheduled one. The runner enforces the limits below or refuses the run; it never falls back to the limits of a manual run. The runner itself starts nothing: cron, timers, CI and hosts do.
+
+- **Harness:** only a definition with a list of tools for triggered runs. The built-in `claude` has one; it needs `claude` 2.1.259 or later (an older one rejects the flags, so the run is an `error`). `copilot` has none, and `config.json` cannot set one. A library host can pass a definition with its own.
+- **Tools:** the tools of the script that are on the list, for `claude` `Read`, `Grep`, `Glob`, `Edit` and `Write`; a trigger never adds one. A rule that cannot be proven to stay inside `{dir}` is dropped: a scope is a relative path or glob without `..` (`Edit(docs/**)`), or the same below `{dir}`; `Grep` and `Glob` take no scope. A scope limits writing; reading is open in all of `{dir}`. `Edit` rules cover `Write`, so the write scopes of both count for both. Dropped entries are in `droppedTools`, on standard error and in the events.
+- **Directory:** `{dir}` is used with its symlinks resolved, and the file tools stay inside it. Refused: the home directory or one that contains it; a directory that contains or lies in the configuration of poimen, the runner or `claude`; a path that cannot be written into a permission rule (`*`, `?`, `[`, `]`, `{`, `}`, a control character, a backslash on Unix, a Windows network path).
+- **Never written**, by the agent or an output target: a path with a component `.git`, `.agents`, `.claude`, `.poimen`, `.vscode`, `.github`, `.husky`, `.envrc`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`, at any depth and in any case. In a directory whose own path has such a component the writing tools are dropped.
+- **No settings:** in place of `isolateArgs`, `claude` gets `--restricted --safe-mode --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --permission-mode dontAsk --permission-prompts none --output-format json`, and the permission rules of the runner with `--settings` instead of `allowToolArgs`. No hooks, plugins, skills, memory files, allow rules or MCP servers of the user or the repository apply. Settings managed by an administrator do.
+- **git:** `git status` for `changedFiles` starts no hook, file system monitor or filter.
+- **A run cannot ask:** the runner appends an instruction to the prompt to end with a line starting with `NEEDS-DECISION:` when a decision is needed. When the last non-empty line of the answer is one (case and Markdown around it do not matter), when a tool call was denied, or when the answer of the harness does not say whether one was, the run ends `error`, no output target is applied, and files already written inside `{dir}` stay. `text` is the answer, not the JSON of `claude`.
+
+These limits keep an injected agent inside `{dir}`; they do not make what it writes safe. Review `changedFiles` before you build or run the changed files.
+
+## Events
+
+A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format, version 1, to `<git-common-dir>/.agents/events/<run>.jsonl`. The core schema is kept in [`schema/agent-events/`](../schema/agent-events/).
+
+- The events are `run.started` (the script name as subject and title, the harness, the model, the process id), `task.started` and `task.finished` of one task `script`, and `run.finished`. They never hold the prompt or the answer. A harness or model id over 256 bytes is left out.
+- Nothing is written outside a git working tree, with `--no-events`, or for a run refused before the script is read (unknown or invalid script, another SHA-256). Other refusals are written.
+
+| Status      | `outcome`   | `reason`    |
+| ----------- | ----------- | ----------- |
+| `ok`        | `succeeded` | `done`      |
+| `error`     | `failed`    | `error`     |
+| `failed`    | `failed`    | `failed`    |
+| `timeout`   | `failed`    | `timeout`   |
+| `refused`   | `failed`    | `refused`   |
+| `cancelled` | `cancelled` | `cancelled` |
+
+- A triggered run that needs a decision has the reason `needs-decision`, one with a denied tool call `tool-denied` and the tools in `text`. Dropped tools are in `agent-scripts.droppedTools` of `task.finished` and `run.finished`; a long list is cut.
+- `AGENT_EVENTS_DIR` (an absolute path) replaces the directory, still only inside a git working tree. `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`).
+- A run file is only created anew. With an invalid id, an existing file, a relative `AGENT_EVENTS_DIR` or a failed write the run goes on, unchanged, with a warning on standard error.
+- The runner deletes no old run files.
+
+## GitHub Agentic Workflows
+
+A gh-aw file (`.github/workflows/<name>.md`) is read as a script and then runs like any other. `list` shows the files of that directory whose frontmatter is a mapping with `on` (or is not valid YAML, so the error shows) and skips other Markdown. `format` does not apply to them.
+
+| gh-aw                                  | Script                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------- |
+| file name                              | `name`; it must be a valid name                                                         |
+| `description`, else `name`             | `description`                                                                           |
+| `on`                                   | required; kept, not acted on                                                            |
+| `on.workflow_dispatch.inputs`          | inputs; optional unless `required: true`; a number or boolean `default` becomes a string; names are `[A-Za-z_][A-Za-z0-9_-]*` |
+| `engine` or `engine.id`                | `harness`; `copilot` without `engine`                                                   |
+| `engine.model`                         | `model`                                                                                 |
+| `engine.max-turns`                     | a turn limit; a harness without `maxTurnsArgs` refuses the run                          |
+| `timeout-minutes` (1 to 120)           | `timeout`; default `10m`                                                                |
+| `tools`                                | `tools`, see below                                                                      |
+| body                                   | the prompt; its braces are literal                                                      |
+
+The output target is always `show`.
+
+**Tools.** Every workflow gets the read tools. For another engine than `claude` and `copilot` there is no mapping, and any other tool makes the file invalid.
+
+| gh-aw                                   | `claude`                 | `copilot`        |
+| --------------------------------------- | ------------------------ | ---------------- |
+| (always)                                | `Read`, `Glob`, `Grep`   | none needed      |
+| `bash` command `c`                      | `Bash(c)`                | `shell(c)`       |
+| `bash: true`, `*` or `:*`               | `Bash`                   | `shell`          |
+| `edit`                                  | `Edit`, `Write`          | `write`          |
+| `web-fetch`                             | `WebFetch`               | `web_fetch`      |
+| `web-search`                            | `WebSearch`              | refused          |
+
+An empty `bash:` means the commands `echo`, `ls`, `pwd`, `cat`, `head`, `tail`, `grep`, `wc`, `sort`, `uniq`, `date`. `github` becomes `bash` commands that only read, by its `toolsets` (default, also the toolset `default`: `context`, `repos`, `issues`, `pull_requests`, `users`); `read-only` and `mode` are ignored, any other key is refused.
+
+| Toolset            | Commands (each with `:*`)                               |
+| ------------------ | ------------------------------------------------------- |
+| `context`, `users` | none                                                    |
+| `repos`            | `gh repo view`, `gh release list`, `gh release view`    |
+| `issues`           | `gh issue view`, `gh issue list`                        |
+| `pull_requests`    | `gh pr view`, `gh pr list`, `gh pr diff`, `gh pr checks` |
+| `actions`          | `gh run view`, `gh run list`, `gh workflow list`        |
+| `labels`           | `gh label list`                                         |
+| `search`           | `gh search`                                             |
+
+**Refused**, naming the key: any other tool or toolset, `steps`, `post-steps`, `jobs`, `container`, `services`, `mcp-servers`, the `custom` engine, `engine.command`, `args`, `env`, `config` and `steps`, and `imports` and `skills` that are not pinned to a full commit SHA. A pinned one is kept with a warning; the runner does not fetch it.
+
+**Warnings:** `network`, `permissions` and `runs-on` have no effect locally; every other unknown key has none either. `safe-outputs` is kept and not acted on.
+
+**Expressions.** `${{ inputs.x }}` and `${{ github.event.inputs.x }}` are the declared input. `${{ github.event.issue.number }}`, `title`, `body`, `html_url` (and the same of `pull_request`), `${{ github.repository }}`, `repository_owner`, `actor`, `event_name` and `${{ needs.activation.outputs.text }}` (title and body) come from the issue or pull request a library host gives the run (`Request::event`); without it, or for a value of the other kind, the run is refused. The command line gives none. `${{ secrets.* }}`, `${{ env.* }}`, `${{ steps.* }}` and every other expression make the file invalid.
