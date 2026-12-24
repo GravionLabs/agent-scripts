@@ -4,13 +4,15 @@
 //!
 //! A file is read by its place: a `*.md` of a `.github/workflows` directory is a gh-aw file
 //! ([`crate::gh_aw`]), any other an agent script ([`crate::format`]).
+//!
+//! [`create`] writes a new script from a template.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::format::{self, Invalid, Issue, Kind, Script};
-use crate::gh_aw;
+use crate::{gh_aw, output};
 
 /// Replaces the user config directory of the runner (an absolute path).
 pub const CONFIG_DIR_VAR: &str = "AGENT_SCRIPTS_CONFIG_DIR";
@@ -138,6 +140,118 @@ fn check_one(file: &Path, bytes: io::Result<Vec<u8>>) -> Loaded {
             warnings: Vec::new(),
         })),
     }
+}
+
+/// The text of a new script of `harness`.
+fn template(harness: &str) -> String {
+    // a JSON string is a YAML string, whatever the id
+    let harness = serde_json::Value::from(harness).to_string();
+    format!(
+        r#"---
+# An agent script: one saved call of an agent. Its name is the file name without `.md`.
+# `agent-scripts validate` checks it, `agent-scripts show` says what a run would do.
+description: What this script does
+# The agent CLI that runs the script.
+harness: {harness}
+# A model of the harness; without it the default of the harness.
+# model: sonnet
+# The only tools the agent has, and they run without a prompt: names or rules of the harness.
+tools: []
+# Values of the prompt, given with `--input name=value` and written there as the name in braces.
+# inputs:
+#   topic:
+#     description: What to write about
+#     default: this project
+# Where the answer goes: show, file or append (with `path`), or replace (a host only).
+output:
+  target: show
+timeout: 10m
+---
+
+Replace this text with the task of the agent. It runs in {{dir}}.
+"#
+    )
+}
+
+/// Where [`create`] writes a script.
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    /// [`PROJECT_SCRIPTS`] of this repository root.
+    Project(&'a Path),
+    /// This directory of the user scripts.
+    User(&'a Path),
+}
+
+/// Writes the script `name` from the template and returns its file. The text is checked as
+/// [`load`] would check the file before anything is written. An existing file is replaced only with
+/// `force`, and then the file itself: a link is not followed. An error is the reason why nothing
+/// was written.
+pub fn create(place: Place<'_>, name: &str, harness: &str, force: bool) -> Result<PathBuf, String> {
+    if !format::is_name(name) {
+        return Err(format!(
+            "{name:?} is not a valid name ({})",
+            format::NAME_RULE
+        ));
+    }
+    let directory = match place {
+        Place::Project(root) => root.join(PROJECT_SCRIPTS),
+        Place::User(directory) => directory.to_owned(),
+    };
+    let file = directory.join(format!("{name}.md"));
+    let at = |e: io::Error| format!("{}: {e}", file.display());
+    let exists = || format!("{}: exists already; --force overwrites it", file.display());
+    if let Place::Project(root) = place {
+        // the repository may link `.agents` to anywhere
+        output::contained(root, &directory)
+            .map_err(|e| format!("the script directory cannot be used: {e}"))?;
+        let workflow = root.join(GH_AW_WORKFLOWS).join(format!("{name}.md"));
+        if workflow.is_file() && is_gh_aw_file(&workflow) {
+            return Err(format!(
+                "{name:?} is the name of the workflow {}",
+                workflow.display()
+            ));
+        }
+    }
+    if !force && file.symlink_metadata().is_ok() {
+        return Err(exists());
+    }
+    let text = template(harness);
+    if let Err(invalid) = load_bytes(&file, text.clone().into_bytes()).map_err(at)? {
+        let reasons: Vec<String> = invalid.errors.iter().map(Issue::to_string).collect();
+        return Err(format!(
+            "{}: would be invalid: {}",
+            file.display(),
+            reasons.join("; ")
+        ));
+    }
+    std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    // with `force` the text is written beside the file and moved over it, so a failure loses nothing
+    let target = if force {
+        directory.join(format!(".{name}.md.{}.tmp", std::process::id()))
+    } else {
+        file.clone()
+    };
+    let mut handle = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists if !force => exists(),
+            _ => format!("{}: {e}", target.display()),
+        })?;
+    let written = handle.write_all(text.as_bytes()).and_then(|()| {
+        drop(handle);
+        if force {
+            std::fs::rename(&target, &file)
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&target);
+        return Err(at(e));
+    }
+    Ok(file)
 }
 
 /// The `*.md` files of `dir`, one level, sorted; empty when `dir` does not exist. In a

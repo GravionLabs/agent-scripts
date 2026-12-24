@@ -70,6 +70,17 @@ pub enum Target {
     Replace,
 }
 
+impl Target {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Target::Show => "show",
+            Target::File => "file",
+            Target::Append => "append",
+            Target::Replace => "replace",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Output {
     pub target: Target,

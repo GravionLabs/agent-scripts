@@ -130,13 +130,15 @@ A file is read by its place: any file directly in a `.github/workflows` director
 agent-scripts validate <path>
 agent-scripts list [<dir>]
 agent-scripts run <path|name> [flags]
+agent-scripts show <path|name> [flags]
+agent-scripts new <name> [--user] [--harness <id>] [--force]
 ```
 
 `--version` and `--help` exit 0, as does a call without a subcommand. An unknown flag or a malformed value is a usage error: exit code 2 and a message on standard error.
 
 ### `validate`
 
-Checks one file, together with the other scripts of its directory. A valid script prints `<path>: valid` and exits 0. Else every reason goes to standard error and the exit code is 2, also for a file that cannot be read. Warnings go to standard error. It does not check that the harness exists or can be limited.
+Checks one file, together with the other scripts of its directory. A valid script prints `<path>: valid` and exits 0. Else every reason goes to standard error and the exit code is 2, also for a file that cannot be read. Warnings go to standard error. It does not check that the harness exists or can be limited; [`show`](#show) does.
 
 ### `list`
 
@@ -181,6 +183,31 @@ The script is read before the first question, so a script that cannot be read or
 #### Selection from stdin
 
 `--selection-file -` reads `{selection}` from stdin up to its end (UTF-8; else a usage error), and no input is asked for. The [limit of the expanded prompt](#variables-and-escaping) applies. A file of the name `-` is `./-`.
+
+### `show`
+
+Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` changes nothing. A library host calls `run::plan`.
+
+It prints the harness argv as a JSON array (the program as the definition names it), the working directory, the timeout in seconds, the output target (`file` and `append` with the file they would write) and the expanded prompt, as the harness gets it:
+
+```text
+argv: ["claude","--setting-sources","user","--strict-mcp-config","--tools","","-p","Say hello."]
+dir: /home/me/repo
+timeout: 600 s
+output: file /home/me/repo/hello.md
+prompt:
+Say hello.
+```
+
+With `--json` it prints one JSON object on one line, `{ argv, dir, timeout, output, prompt }`: `argv` an array of strings, `timeout` a number of seconds, `output` `{ target, path? }`. To a terminal, control characters are removed as for `run`. The warnings of the script and the dropped tools of a `--triggered` run go to standard error. Exit code 0.
+
+A run that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
+
+### `new`
+
+Writes `<name>.md` from a template with comments to `.agents/scripts/` in the [project root](#discovery) of the current directory, with `--user` to the scripts of the user config directory, and prints the file. `--harness` (default `claude`) is the harness of the script; it must be built in or defined in `config.json`. The template gives the script no tools.
+
+Nothing is written and the exit code is 2 when the name is not a valid [name](#frontmatter-keys), the harness is unknown, the file exists (without `--force`), or the new file would be invalid (another file of the directory has the name). For the project also when a gh-aw workflow has the name, or `.agents/scripts` leads out of the root through a symlink. The text is validated before it is written. `--force` replaces the file itself: a symlink at its place is replaced, not followed.
 
 ### Result record
 

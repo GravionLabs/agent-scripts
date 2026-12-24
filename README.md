@@ -4,7 +4,7 @@ Agent scripts: saved agent calls as Markdown with frontmatter, and the runner th
 
 An agent script is a prompt with a harness, a model, the tools the agent may use, inputs and an output target, kept as one Markdown file. The runner validates it and runs it headless through the harness CLI (`claude`, `copilot`), from a terminal, a script, cron or CI, or embedded in an application through the library.
 
-This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It parses, validates, lists and runs scripts (`validate`, `list`, `run`).
+This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It creates, validates, lists, shows and runs scripts (`new`, `validate`, `list`, `show`, `run`).
 
 The sections below are an overview. The details are in the specification, [`docs/spec.md`](docs/spec.md).
 
@@ -63,11 +63,14 @@ A GitHub Agentic Workflow file (gh-aw, `.github/workflows/<name>.md`) is read as
 ## Use
 
 ```sh
+agent-scripts new summarize-file                           # .agents/scripts/summarize-file.md from a template
 agent-scripts validate .agents/scripts/summarize-file.md   # exit code 0, or 2 with the reasons
 agent-scripts list [<dir>]                                 # name, source, harness, valid or the reason
 ```
 
 `list` shows the project scripts (`.agents/scripts/*.md` and the gh-aw workflows of `.github/workflows/*.md` in the root of the repository that holds `<dir>`, default the current directory) and the user scripts (`agent-scripts/scripts/*.md` in the user config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). A project script replaces the user script of the same name.
+
+`new <name> [--user] [--harness <id>] [--force]` writes a valid script with comments and no tools to `.agents/scripts/<name>.md` in the repository root, with `--user` to the user scripts, and prints the file. It exits 2 and writes nothing for an invalid name, an unknown harness, a name another script or workflow has, and, without `--force`, an existing file.
 
 ## Run
 
@@ -119,6 +122,15 @@ The expanded prompt, with such a selection, is still at most 256 KiB. A library 
 - **One run per script:** a second run of the same file is refused while one runs, also through another hard link to it. The file is the one on disk (device and inode; Windows: volume and file index), so a script that is replaced by a new file during a run, as some editors save, counts as another one.
 - **Output:** `file` writes a new file and never overwrites; `append` appends. Both stay inside the directory of the run, also through symlinks, and write only after an `ok` run. `append` refuses a target with more than one hard link, wherever the other names are: the run ends `error` and nothing is written. `replace` is left to a host application; the command line refuses it.
 - **Limits of the system:** the prompt is one argument of the harness, so the system may refuse a long one (Linux: 128 KiB; Windows: 32 767 characters for the whole command line). On Windows the harness must be an `.exe`; a `.cmd` file needs a shell.
+
+### Show
+
+```sh
+agent-scripts show summarize-file --file notes/a.md          # what run would do
+agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, timeout, output, prompt }
+```
+
+`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. Where `run` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
 
 ### Triggered runs
 
