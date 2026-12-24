@@ -4,8 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::common::{isolate, no_home};
+
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agent-scripts"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+    isolate(&mut command, &no_home())
         .args(args)
         .output()
         .expect("the agent-scripts binary starts")
@@ -118,11 +121,11 @@ fn project() -> tempfile::TempDir {
 }
 
 fn list(home: &Path, args: &[&str], cwd: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agent-scripts"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+    isolate(&mut command, home)
         .arg("list")
         .args(args)
         .current_dir(cwd)
-        .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .output()
         .expect("the agent-scripts binary starts")

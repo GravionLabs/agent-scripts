@@ -10,6 +10,8 @@ use agent_scripts::run::{Host, Request, Status};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::common::isolate;
+
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
 const EVENTS: &str = "work/.git/.agents/events";
 
@@ -60,7 +62,8 @@ impl Setup {
     }
 
     fn git(&self, args: &[&str]) {
-        let status = Command::new("git")
+        let mut command = Command::new("git");
+        let status = isolate(&mut command, &self.path("home"))
             .args([
                 "-c",
                 "user.name=t",
@@ -73,8 +76,6 @@ impl Setup {
             .current_dir(self.path("work"))
             .env("GIT_CONFIG_GLOBAL", self.path("no-config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
             .stdout(Stdio::null())
             .status()
             .expect("git starts");
@@ -94,7 +95,8 @@ impl Setup {
     }
 
     fn run(&self, script: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_agent-scripts"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+        isolate(&mut command, &self.path("home"))
             .arg("run")
             .arg(script)
             .args(args)
@@ -103,8 +105,6 @@ impl Setup {
             .env("AGENT_SCRIPTS_STATE_DIR", self.path("state"))
             // the temporary directory is no repository, wherever it lies
             .env("GIT_CEILING_DIRECTORIES", self.root.path())
-            .env_remove("AGENT_EVENTS_RUN")
-            .env_remove("AGENT_EVENTS_DIR")
             .envs(env.iter().copied())
             .output()
             .expect("the agent-scripts binary starts")

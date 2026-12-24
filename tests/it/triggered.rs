@@ -11,6 +11,8 @@ use agent_scripts::run::{Blocked, Host, Request, Status};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::common::{isolate, no_home};
+
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
 
 /// What claude prints for an answer without a denied call.
@@ -62,22 +64,18 @@ impl Setup {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
         .unwrap();
-        Command::new(env!("CARGO_BIN_EXE_agent-scripts"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+        isolate(&mut command, &self.path("home"))
             .arg("run")
             .arg(script)
             .arg("--json")
             .args(args)
             .current_dir(self.path("work"))
             .env("PATH", path)
-            .env("HOME", self.path("home"))
-            .env("XDG_CONFIG_HOME", self.path("home/.config"))
-            .env_remove("CLAUDE_CONFIG_DIR")
             .env("AGENT_SCRIPTS_CONFIG_DIR", self.path("config"))
             .env("AGENT_SCRIPTS_STATE_DIR", self.path("state"))
             .env("FAKE_RECORD", self.path("record"))
             .env("FAKE_STDOUT", DONE)
-            .env_remove("AGENT_EVENTS_RUN")
-            .env_remove("AGENT_EVENTS_DIR")
             .env("GIT_CEILING_DIRECTORIES", self.root.path())
             .env("GIT_CONFIG_GLOBAL", self.path("no-config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -352,7 +350,8 @@ fn a_directory_below_a_protected_name_gets_no_writing_tool() {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let mut command = Command::new("git");
+    let status = isolate(&mut command, &no_home())
         .args([
             "-c",
             "user.name=t",
@@ -365,8 +364,6 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", dir.join("no-config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .stdout(Stdio::null())
         .status()
         .expect("git starts");

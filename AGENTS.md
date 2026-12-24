@@ -8,7 +8,7 @@ agent-scripts is the format and the runner of **agent scripts**: saved agent cal
 
 - `src/lib.rs`: the library (format, runner).
 - `src/main.rs`: the CLI.
-- `tests/`: integration tests of the binary.
+- `tests/it/`: the integration tests of the binary and the library, one test binary (`main.rs`, one module per topic; `common.rs` isolates the processes a test starts).
 
 ## Rules
 

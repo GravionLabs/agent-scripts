@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+use crate::common::{isolate, no_home};
+
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
 
 struct Setup {
@@ -78,7 +80,7 @@ impl Setup {
 
     fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
-        command
+        isolate(&mut command, &self.path("home"))
             .arg("run")
             .arg(script)
             .args(args)
@@ -86,8 +88,6 @@ impl Setup {
             .env("AGENT_SCRIPTS_CONFIG_DIR", self.path("config"))
             .env("AGENT_SCRIPTS_STATE_DIR", self.path("state"))
             .env("FAKE_RECORD", self.path("record"))
-            .env_remove("AGENT_EVENTS_RUN")
-            .env_remove("AGENT_EVENTS_DIR")
             // the temporary directory is no repository, wherever it lies
             .env("GIT_CEILING_DIRECTORIES", self.root.path());
         command
@@ -536,7 +536,8 @@ fn append_follows_a_symlink_inside_the_directory() {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let mut command = Command::new("git");
+    let status = isolate(&mut command, &no_home())
         .args([
             "-c",
             "user.name=t",
