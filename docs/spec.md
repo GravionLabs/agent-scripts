@@ -186,7 +186,7 @@ The script is read before the first question, so a script that cannot be read or
 
 ### `show`
 
-Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` changes nothing. A library host calls `run::plan`.
+Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` and `--no-input` change nothing. It never [asks](#asking-for-inputs) for a missing input, also on a terminal. A library host calls `run::plan`.
 
 It prints the harness argv as a JSON array (the program as the definition names it), the working directory, the timeout in seconds, the output target (`file` and `append` with the file they would write) and the expanded prompt, as the harness gets it:
 
@@ -201,7 +201,7 @@ Say hello.
 
 With `--json` it prints one JSON object on one line, `{ argv, dir, timeout, output, prompt }`: `argv` an array of strings, `timeout` a number of seconds, `output` `{ target, path? }`. To a terminal, control characters are removed as for `run`. The warnings of the script and the dropped tools of a `--triggered` run go to standard error. Exit code 0.
 
-A run that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
+A `run --no-input` that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
 
 ### `new`
 

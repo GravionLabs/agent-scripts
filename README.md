@@ -130,7 +130,7 @@ agent-scripts show summarize-file --file notes/a.md          # what run would do
 agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, timeout, output, prompt }
 ```
 
-`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. Where `run` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
+`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. It never asks for a missing input, also on a terminal, and `--no-input` changes nothing. Where `run --no-input` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
 
 ### Triggered runs
 
