@@ -6,6 +6,7 @@
 //! - [`gh_aw`]: reads a GitHub Agentic Workflow file as a script (poimen ADR 0038).
 //! - [`dir`]: loads script files, lists the project and user scripts and writes new ones.
 //! - [`harness`]: the harness definitions and the argv of a call.
+//! - [`prompt`]: asks for the missing inputs of a run somebody watches.
 //! - [`run`](mod@run): runs a script with its harness in print mode, or says what a run would do.
 //! - [`triggered`]: the limits of a run a host starts without a user action.
 
@@ -14,6 +15,7 @@ pub mod expand;
 pub mod format;
 pub mod gh_aw;
 pub mod harness;
+pub mod prompt;
 pub mod run;
 pub mod triggered;
 

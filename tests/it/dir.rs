@@ -2,8 +2,12 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Output};
 
 use agent_scripts::dir::{self, Source};
+use agent_scripts::format::Kind;
+
+use crate::common::isolate;
 
 fn write(dir: &Path, file: &str, text: &str) {
     fs::create_dir_all(dir).unwrap();
@@ -230,4 +234,102 @@ fn the_user_scripts_are_in_the_config_directory() {
         dir::user_scripts_dir(),
         dirs::config_dir().map(|c| c.join("agent-scripts").join("scripts"))
     );
+}
+
+/// Links `link` to a target that does not exist. `false`, with the reason on standard error, where
+/// this user cannot create symlinks (Windows without the privilege).
+fn dangling_link(link: &Path) -> bool {
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let target = link.with_file_name("no-such-target");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        // ERROR_PRIVILEGE_NOT_HELD
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        eprintln!("skipped: symlinks cannot be created here: {e}");
+        return false;
+    }
+    true
+}
+
+/// The binary with the project of `tmp/repo` and the user directories in `tmp`. The only harness a
+/// script of these tests has is the fake one, which records its calls in `tmp/record`.
+fn binary(tmp: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+    isolate(&mut command, &tmp.join("home"))
+        .args(args)
+        .current_dir(tmp.join("repo"))
+        .env("AGENT_SCRIPTS_CONFIG_DIR", tmp.join("config"))
+        .env("AGENT_SCRIPTS_STATE_DIR", tmp.join("state"))
+        .env("FAKE_RECORD", tmp.join("record"))
+        .output()
+        .expect("the agent-scripts binary starts")
+}
+
+#[test]
+fn a_dangling_project_link_is_invalid_and_hides_the_user_script() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path();
+    fs::create_dir_all(tmp.join("repo/.git")).unwrap();
+    let link = tmp.join("repo/.agents/scripts/a.md");
+    if !dangling_link(&link) {
+        return;
+    }
+    let fake = serde_json::json!({"harnesses": {"fake": {
+        "command": [env!("CARGO_BIN_EXE_fake-harness")],
+        "printArgs": ["-p", "{prompt}"],
+        "toolsArgs": ["--tools", "{tools}"],
+        "allowToolArgs": ["--allow", "{tool}"],
+        "isolateArgs": ["--isolate"],
+    }}});
+    write(&tmp.join("config"), "config.json", &fake.to_string());
+    write(
+        &tmp.join("config/scripts"),
+        "a.md",
+        &script("harness: fake", "user a"),
+    );
+    let reason = "the link target does not exist";
+
+    let out = binary(tmp, &["list"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let row: Vec<&str> = stdout.split_whitespace().take(2).collect();
+    assert_eq!(row, ["a", "project"], "{stdout}");
+    assert!(
+        stdout.contains(&format!("invalid: file: cannot be read: {reason}")),
+        "{stdout}"
+    );
+
+    // by its name, and by its path
+    // exit code 6 is a refused run, 2 an invalid file
+    for (args, code) in [(["run", "a"], 6), (["validate", ".agents/scripts/a.md"], 2)] {
+        let out = binary(tmp, &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(
+            stderr.contains("a.md") && stderr.contains(reason),
+            "{stderr}"
+        );
+    }
+    assert!(!tmp.join("record").exists(), "a harness was started");
+}
+
+#[test]
+fn a_dangling_workflow_link_is_invalid_and_keeps_its_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    if !dangling_link(&root.join(".github/workflows/a.md")) {
+        return;
+    }
+
+    let list = dir::list_root(Some(root), None).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].name(), list[0].kind), ("a", Kind::GhAw));
+    assert!(list[0].script.is_err());
+
+    // a new script of that name would clash with it
+    let error = dir::create(dir::Place::Project(root), "a", "claude", false).unwrap_err();
+    assert!(error.contains("is the name of the workflow"), "{error}");
 }

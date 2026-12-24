@@ -87,7 +87,8 @@ agent-scripts run .agents/scripts/summarize-file.md --file notes/a.md --input au
 | `--input <k>=<v>`        | a declared input; may be repeated                                      |
 | `--file <f>`             | `{file}`, passed as written                                            |
 | `--selection <text>`     | `{selection}`                                                          |
-| `--selection-file <f>`   | `{selection}`, read from a file                                        |
+| `--selection-file <f>`   | `{selection}`, read from a file; `-` reads stdin up to its end        |
+| `--no-input`             | never ask for a missing input                                          |
 | `--json`                 | print the result record instead of the text                            |
 | `--expect-sha256 <hash>` | refuse the script unless the SHA-256 of its content is this hex value |
 | `--no-events`            | write no agent-events run (see [Events](#events))                     |
@@ -98,7 +99,7 @@ The record is `{ status, exitCode?, durationMs, text, changedFiles?, outputError
 | Exit code | Status      | Meaning                                                                         |
 | --------- | ----------- | ------------------------------------------------------------------------------- |
 | 0         | `ok`        | the harness succeeded and the output target was applied                         |
-| 2         | `refused`   | usage error: unknown flag, missing required input (a bad flag prints no record) |
+| 2         | `refused`   | usage error: unknown flag, missing required input or Ctrl-D at its question (a bad flag prints no record) |
 | 3         | `failed`    | the harness could not be started                                                |
 | 4         | `error`     | the harness exited non-zero, or the output target failed (`outputError`)        |
 | 5         | `timeout`   | the `timeout` of the script passed                                              |
@@ -106,6 +107,14 @@ The record is `{ status, exitCode?, durationMs, text, changedFiles?, outputError
 | 130, 143  | `cancelled` | SIGINT, SIGTERM (Windows: 130 for Ctrl-C and Ctrl-Break)                       |
 
 SIGHUP and SIGQUIT cancel a run too (exit codes 129 and 131), unless they are ignored.
+
+When stdin and stderr are terminals, `run` asks on stderr for each missing required input, in the order the script declares them, and shows its `description` and `default`. An empty answer takes the default, or asks again without one; Ctrl-D (Windows: Ctrl-Z, Enter) cancels with exit code 2. Without a terminal, with `--no-input`, `--triggered` or `--selection-file -`, nothing is asked and a missing required input is exit code 2.
+
+```sh
+git diff | agent-scripts run review --selection-file -
+```
+
+The expanded prompt, with such a selection, is still at most 256 KiB. A library host asks its own way with `run::run_prompting`.
 
 - **Tools:** the `tools` of the script are the only ones the agent has. The harness gets their names (the part before `(`) as the tools that exist and each entry as written as a tool that runs without a prompt. A model or tool entry that starts with `-` or names `bypassPermissions` is refused; a prompt that starts with `-` gets a line break before it.
 - **Isolation:** the harness settings of the repository stay out (`claude`: `--setting-sources user --strict-mcp-config`); your own user settings apply. `copilot` reads `.github/copilot/settings.json` of the repository and has no flag to skip it, so its scripts are refused.
@@ -121,7 +130,7 @@ agent-scripts show summarize-file --file notes/a.md          # what run would do
 agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, timeout, output, prompt }
 ```
 
-`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. Where `run` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
+`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. It never asks for a missing input, also on a terminal, and `--no-input` changes nothing. Where `run --no-input` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
 
 ### Triggered runs
 
