@@ -360,7 +360,7 @@ fn listed(out: &Output) -> (Vec<String>, Vec<String>) {
 }
 
 /// Asserts that `stderr` is the one warning about `old` and `new`, with what to do.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn warned(stderr: &[String], old: &Path, new: &Path, what: &str) {
     assert_eq!(stderr.len(), 1, "{stderr:?}");
     let line = &stderr[0];
