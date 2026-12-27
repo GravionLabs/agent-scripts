@@ -1,5 +1,6 @@
 //! The integration tests, in one binary.
 
+mod agents_md;
 mod cli;
 mod common;
 mod dir;
