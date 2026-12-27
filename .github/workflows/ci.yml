@@ -3,6 +3,11 @@ name: CI
 # fmt, clippy (-D warnings) and tests of the crate on Linux, macOS and Windows, with the toolchain of
 # rust-toolchain.toml. The `ci` job runs last and is the single check to require on `main` (ruleset in
 # .github/rulesets/main.json). release.yml calls this workflow before it builds a release.
+#
+# A pull request runs the Rust jobs on Linux, and on macOS and Windows only when it changes code that differs per system,
+# a Cargo.toml, the lockfile, the toolchain or this file; one that changes only documents runs none
+# (.github/scripts/ci-changes.sh). The label `ci:all-systems` runs all three once (all-systems-label.yml). A push to a
+# release branch or to main and a release run everything.
 on:
   pull_request:
     branches: [main, "release/**"]
@@ -12,7 +17,8 @@ on:
   workflow_call:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # The event of the label ci:all-systems has the ref of the pull request too: its name keeps the two runs apart.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name }}
   # a workflow_call from release.yml shares the ref of the release: never cancel it
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -20,13 +26,38 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      systems: ${{ steps.changes.outputs.systems }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The merge commit of a pull request and its parents.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test the selection
+        run: bash .github/scripts/ci-changes.test.sh
+      - id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          HEAD_REF: ${{ github.head_ref }}
+        # bash has pipefail: a failed script fails the job, and with it `ci`.
+        shell: bash
+        run: bash .github/scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.systems != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.systems) }}
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -36,11 +67,12 @@ jobs:
       # cargo fmt --all --check, cargo clippy --all-targets --locked -- -D warnings, cargo test --locked
       - uses: GravionLabs/ci/rust/ci@v1
 
-  # The one check to require: red when any needed job failed or was cancelled.
+  # The one check to require: red when any needed job failed or was cancelled. `rust` is skipped when only documents
+  # changed; when it is skipped because `changes` failed, that one is red.
   ci:
     name: ci
     if: always()
-    needs: [rust]
+    needs: [changes, rust]
     runs-on: ubuntu-24.04
     steps:
       - env:
@@ -49,7 +81,7 @@ jobs:
           echo "needed job results: $RESULTS"
           for r in $RESULTS; do
             case "$r" in
-              success) ;;
+              success|skipped) ;;
               *) echo "a needed job ended as $r"; exit 1 ;;
             esac
           done
