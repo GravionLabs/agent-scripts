@@ -282,7 +282,7 @@ fn both_config_directories_of_the_platform_are_refused() {
     // outside the home, so nothing else protects it
     let new = s.path("xdg/agent-scripts");
     let old = s.path("home/Library/Application Support/agent-scripts");
-    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(old.join("scripts")).unwrap();
     let env = [
         ("AGENT_SCRIPTS_CONFIG_DIR", ""),
         ("XDG_CONFIG_HOME", s.path("xdg").to_str().unwrap()),

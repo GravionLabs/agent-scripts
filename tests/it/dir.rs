@@ -387,13 +387,13 @@ fn the_old_macos_directory_is_used_as_a_whole_until_the_new_one_exists() {
 
     let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
     assert_eq!(names, ["a"]);
-    warned(&stderr, &old, &new, "move it to");
+    warned(&stderr, &old, &new, "move its config.json and scripts to");
 
     // the new script hides nothing: it goes beside the others, with the harness of the old config
     let out = at_home(tmp, &["new", "b", "--user", "--harness", "mine"], &[]);
     let (printed, stderr) = listed(&out);
     assert_eq!(printed.len(), 1);
-    warned(&stderr, &old, &new, "move it to");
+    warned(&stderr, &old, &new, "move its config.json and scripts to");
     assert!(old.join("scripts/b.md").is_file());
     assert!(!new.exists(), "the new directory was created");
 
@@ -434,6 +434,50 @@ fn the_old_macos_directory_is_used_as_a_whole_until_the_new_one_exists() {
     let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
     assert_eq!(names, ["a", "b"]);
     assert!(stderr.is_empty(), "{stderr:?}");
+}
+
+/// The default state directory of macOS is the old config directory: its run locks are no
+/// configuration.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_run_locks_do_not_make_an_old_macos_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path();
+    let (new, old) = two_directories(tmp);
+    // the harness comes from a replaced config directory, so the home stays without configuration
+    let replaced = tmp.join("replaced");
+    let fake = serde_json::json!({"harnesses": {"fake": {
+        "command": [env!("CARGO_BIN_EXE_fake-harness")],
+        "printArgs": ["-p", "{prompt}"],
+        "toolsArgs": ["--tools", "{tools}"],
+        "allowToolArgs": ["--allow", "{tool}"],
+        "isolateArgs": ["--isolate"],
+    }}});
+    write(&replaced, "config.json", &fake.to_string());
+    write(
+        &tmp.join("repo/.agents/scripts"),
+        "a.md",
+        &script("harness: fake", "a"),
+    );
+    let record = tmp.join("record");
+    let env = [
+        ("AGENT_SCRIPTS_CONFIG_DIR", replaced.as_path()),
+        ("FAKE_RECORD", record.as_path()),
+    ];
+    let out = at_home(tmp, &["run", "a"], &env);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        old.join("locks").is_dir(),
+        "the run left no lock in {old:?}"
+    );
+
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
+    assert_eq!(names, ["a"]);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    let (_, stderr) = listed(&at_home(tmp, &["new", "mine", "--user"], &[]));
+    assert!(stderr.is_empty(), "{stderr:?}");
+    assert!(new.join("scripts/mine.md").is_file());
+    assert!(!old.join("scripts").exists());
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

@@ -84,7 +84,7 @@ The user scripts (`scripts/`) and `config.json` are in one directory:
 
 `AGENT_SCRIPTS_CONFIG_DIR` (an absolute path) replaces it on every platform.
 
-On macOS the directory up to 0.3, `~/Library/Application Support/agent-scripts`, is read by the next minor release only (the 0.4 releases). It is used as a whole while the directory above does not exist, also by `new --user`; when both exist, only the new one is used. Either way a warning on standard error says what to do, until you move your files and remove the old directory. agent-scripts moves and deletes nothing. See the [specification](docs/spec.md#discovery).
+On macOS the directory up to 0.3, `~/Library/Application Support/agent-scripts`, is read by the next minor release only (the 0.4 releases). It counts only when it holds `config.json` or `scripts`: it is also the state directory of macOS, so the run locks in it are no configuration. It is then used as a whole while the directory above does not exist, also by `new --user`; when both exist, only the new one is used. Either way a warning on standard error says what to do, until you move `config.json` and `scripts` out of the old directory. Leave the rest of it, such as `locks`, where it is. agent-scripts moves and deletes nothing. See the [specification](docs/spec.md#discovery).
 
 ## Run
 
