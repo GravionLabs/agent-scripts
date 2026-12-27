@@ -119,7 +119,9 @@ const TIMEOUT: u8 = 5;
 const REFUSED: u8 = 6;
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    warn_old_config_dir();
+    match cli.command {
         Some(Command::Run(args)) => run_script(args),
         Some(Command::Show(args)) => show(args),
         Some(Command::New {
@@ -131,6 +133,13 @@ fn main() -> ExitCode {
         Some(Command::Validate { path }) => validate(&path),
         Some(Command::List { dir }) => list(dir.as_deref().unwrap_or(Path::new("."))),
         None => ExitCode::SUCCESS,
+    }
+}
+
+/// Once per call, on stderr: the old macOS config directory is still there.
+fn warn_old_config_dir() {
+    if let Some(old) = dir::old_config_dir() {
+        let _ = writeln!(std::io::stderr(), "{}", clean(&format!("warning: {old}")));
     }
 }
 

@@ -8,6 +8,7 @@
 //! [`create`] writes a new script from a template.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -72,16 +73,146 @@ fn name_of(loaded: &Loaded) -> &str {
     }
 }
 
-/// `scripts` in the user config directory (`dirs::config_dir()/agent-scripts`); `None` when the
-/// platform gives no config directory.
+/// `scripts` in the user config directory ([`user_config_dir`]); `None` when there is none.
 pub fn user_scripts_dir() -> Option<PathBuf> {
     user_config_dir().map(|c| c.join("scripts"))
 }
 
-/// The user config directory of the runner: the environment variable [`CONFIG_DIR_VAR`] when set,
-/// else `dirs::config_dir()/agent-scripts`.
+/// The user config directory of the runner: the environment variable [`CONFIG_DIR_VAR`] when it is
+/// an absolute path, else `agent-scripts` in `%APPDATA%` on Windows and elsewhere in
+/// `$XDG_CONFIG_HOME` (an absolute path) or `~/.config`.
+///
+/// On macOS it is `~/Library/Application Support/agent-scripts`, the directory up to 0.3, when
+/// that one holds configuration (`config.json` or `scripts`) and the directory above does not
+/// exist; [`old_config_dir`] tells.
 pub fn user_config_dir() -> Option<PathBuf> {
-    from_env(CONFIG_DIR_VAR).or_else(|| dirs::config_dir().map(|c| c.join("agent-scripts")))
+    config_dirs().map(|c| c.used)
+}
+
+/// The old macOS config directory when it holds configuration (`config.json` or `scripts`) and is
+/// another directory than the new one: a host should tell its user. It is also the default
+/// [`state_dir`] of macOS, so the run locks in it do not count. `None` on other platforms and with [`CONFIG_DIR_VAR`]. Nothing is printed.
+///
+/// The old directory is read by the 0.4 releases only; 0.5.0 drops it, and this with it.
+pub fn old_config_dir() -> Option<OldConfigDir> {
+    config_dirs().and_then(|c| c.old)
+}
+
+/// The old config directory beside the new one, see [`old_config_dir`]. Its text is the warning of
+/// the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldConfigDir {
+    /// `~/Library/Application Support/agent-scripts`.
+    pub old: PathBuf,
+    /// The directory of the rule.
+    pub new: PathBuf,
+    /// The old directory is the one in use, because the new one does not exist.
+    pub in_use: bool,
+}
+
+impl fmt::Display for OldConfigDir {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (old, new) = (self.old.display(), self.new.display());
+        if self.in_use {
+            write!(
+                f,
+                "the old user config directory {old} is in use and is read by the 0.4 releases only: move its config.json and scripts to {new}"
+            )
+        } else {
+            write!(
+                f,
+                "the old user config directory {old} is not read, because {new} exists: move what you still need of its config.json and scripts to {new} and remove those two from the old directory"
+            )
+        }
+    }
+}
+
+struct ConfigDirs {
+    used: PathBuf,
+    old: Option<OldConfigDir>,
+    /// Every directory that is or could become the one in use.
+    all: Vec<PathBuf>,
+}
+
+/// The config directories of this process.
+fn config_dirs() -> Option<ConfigDirs> {
+    resolve(
+        std::env::consts::OS,
+        from_env(CONFIG_DIR_VAR),
+        from_env("XDG_CONFIG_HOME"),
+        dirs::home_dir().filter(|h| h.is_absolute()),
+        dirs::config_dir(),
+    )
+}
+
+/// The directories a triggered run must keep out of: the one in use and, on macOS, the other one.
+pub(crate) fn all_config_dirs() -> Vec<PathBuf> {
+    config_dirs().map_or_else(Vec::new, |c| c.all)
+}
+
+/// The rule of [`user_config_dir`] for the platform `os`. `replaced` and `xdg` are absolute paths,
+/// `platform` is the config directory the platform names (used on Windows only).
+fn resolve(
+    os: &str,
+    replaced: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    home: Option<PathBuf>,
+    platform: Option<PathBuf>,
+) -> Option<ConfigDirs> {
+    let only = |used: PathBuf| ConfigDirs {
+        all: vec![used.clone()],
+        used,
+        old: None,
+    };
+    if let Some(dir) = replaced {
+        return Some(only(dir));
+    }
+    let base = if os == "windows" {
+        platform
+    } else {
+        xdg.or_else(|| home.as_ref().map(|h| h.join(".config")))
+    };
+    let new = base.map(|b| b.join("agent-scripts"));
+    let old = home
+        .filter(|_| os == "macos")
+        .map(|h| h.join("Library/Application Support/agent-scripts"));
+    let (Some(new), Some(old)) = (new.clone(), old) else {
+        return new.map(only);
+    };
+    let all = vec![new.clone(), old.clone()];
+    // a link to nothing is there too: the user put it where the new directory is
+    let new_exists =
+        !matches!(new.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let same = matches!(
+        (new.canonicalize(), old.canonicalize()),
+        (Ok(a), Ok(b)) if a == b
+    );
+    if same || new == old || !holds_configuration(&old) {
+        return Some(ConfigDirs {
+            used: new,
+            old: None,
+            all,
+        });
+    }
+    let used = if new_exists { &new } else { &old }.clone();
+    Some(ConfigDirs {
+        used,
+        old: Some(OldConfigDir {
+            old,
+            new,
+            in_use: !new_exists,
+        }),
+        all,
+    })
+}
+
+/// Whether `dir` has an entry of a config directory, also a link to nothing. State such as the run
+/// locks is none.
+fn holds_configuration(dir: &Path) -> bool {
+    dir.is_dir()
+        && ["config.json", "scripts"].iter().any(|entry| {
+            !matches!(dir.join(entry).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
 }
 
 /// The state directory of the runner (the run locks): the environment variable [`STATE_DIR_VAR`]
@@ -474,4 +605,146 @@ fn merge(mut out: Vec<Entry>, mut users: Vec<Entry>) -> io::Result<Vec<Entry>> {
     out.append(&mut users);
     out.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule for `os` with the home `home`, without `XDG_CONFIG_HOME`.
+    fn at(os: &str, home: &Path) -> ConfigDirs {
+        let platform = Some(home.join("roaming"));
+        resolve(os, None, None, Some(home.to_owned()), platform).unwrap()
+    }
+
+    fn old_of(home: &Path) -> PathBuf {
+        home.join("Library/Application Support/agent-scripts")
+    }
+
+    #[test]
+    fn each_platform_has_one_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (os, used) in [
+            ("linux", ".config/agent-scripts"),
+            ("macos", ".config/agent-scripts"),
+            ("windows", "roaming/agent-scripts"),
+        ] {
+            let dirs = at(os, home);
+            assert_eq!(dirs.used, home.join(used), "{os}");
+            assert_eq!(dirs.old, None, "{os}");
+        }
+        for (os, used) in [
+            ("linux", "xdg/agent-scripts"),
+            ("macos", "xdg/agent-scripts"),
+            ("windows", "roaming/agent-scripts"),
+        ] {
+            let dirs = resolve(
+                os,
+                None,
+                Some(home.join("xdg")),
+                Some(home.to_owned()),
+                Some(home.join("roaming")),
+            )
+            .unwrap();
+            assert_eq!(dirs.used, home.join(used), "{os}");
+        }
+        assert!(resolve("linux", None, None, None, None).is_none());
+    }
+
+    #[test]
+    fn the_old_directory_counts_on_macos_only_and_while_the_new_one_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let (old, new) = (old_of(home), home.join(".config/agent-scripts"));
+        std::fs::create_dir_all(old.join("scripts")).unwrap();
+
+        let dirs = at("macos", home);
+        assert_eq!(dirs.used, old);
+        assert_eq!(
+            dirs.old,
+            Some(OldConfigDir {
+                old: old.clone(),
+                new: new.clone(),
+                in_use: true,
+            })
+        );
+        assert_eq!(dirs.all, [new.clone(), old.clone()]);
+        for os in ["linux", "windows"] {
+            assert_eq!(at(os, home).old, None, "{os}");
+            assert_ne!(at(os, home).used, old, "{os}");
+        }
+
+        std::fs::create_dir_all(&new).unwrap();
+        let dirs = at("macos", home);
+        assert_eq!(dirs.used, new);
+        assert!(!dirs.old.unwrap().in_use);
+        assert_eq!(dirs.all, [new, old]);
+    }
+
+    #[test]
+    fn the_old_directory_counts_only_when_it_holds_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let (old, new) = (old_of(home), home.join(".config/agent-scripts"));
+        std::fs::create_dir_all(old.join("locks")).unwrap();
+
+        for new_exists in [false, true] {
+            if new_exists {
+                std::fs::create_dir_all(&new).unwrap();
+            }
+            let dirs = at("macos", home);
+            assert_eq!(dirs.used, new);
+            assert_eq!(dirs.old, None);
+            // still one a triggered run keeps out of
+            assert_eq!(dirs.all, [new.clone(), old.clone()]);
+        }
+
+        std::fs::write(old.join("config.json"), "{}").unwrap();
+        assert!(at("macos", home).old.is_some());
+    }
+
+    #[test]
+    fn a_replaced_directory_does_not_look_at_the_old_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir_all(old_of(home).join("scripts")).unwrap();
+        for os in ["linux", "macos", "windows"] {
+            let replaced = home.join("replaced");
+            let dirs = resolve(
+                os,
+                Some(replaced.clone()),
+                Some(home.join("xdg")),
+                Some(home.to_owned()),
+                None,
+            )
+            .unwrap();
+            assert_eq!(dirs.used, replaced, "{os}");
+            assert_eq!(dirs.old, None, "{os}");
+            assert_eq!(dirs.all, [replaced], "{os}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_between_the_two_is_one_directory() {
+        use std::os::unix::fs::symlink;
+
+        for new_is_the_link in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let (old, new) = (old_of(home), home.join(".config/agent-scripts"));
+            let (real, link) = if new_is_the_link {
+                (&old, &new)
+            } else {
+                (&new, &old)
+            };
+            std::fs::create_dir_all(real.join("scripts")).unwrap();
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(real, link).unwrap();
+            let dirs = at("macos", home);
+            assert_eq!(dirs.used, new);
+            assert_eq!(dirs.old, None);
+        }
+    }
 }
