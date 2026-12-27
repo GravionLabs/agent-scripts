@@ -416,6 +416,8 @@ pub struct Plan {
     pub output_path: Option<PathBuf>,
     /// The expanded prompt, as the harness gets it (of a triggered run with its instruction).
     pub prompt: String,
+    /// The prompt goes to the standard input of the harness; `argv` does not hold it.
+    pub print_stdin: bool,
     /// The tool entries of the script a triggered run does not give to the agent, as written.
     pub dropped_tools: Vec<String>,
     /// The warnings of the script file.
@@ -423,7 +425,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// `{ argv, dir, timeout, output: { target, path? }, prompt }`, the timeout in seconds.
+    /// `{ argv, dir, timeout, output: { target, path? }, prompt, printStdin }`, the timeout in
+    /// seconds.
     pub fn to_json(&self) -> Value {
         let mut output = Map::new();
         output.insert("target".into(), json!(self.target.as_str()));
@@ -436,6 +439,7 @@ impl Plan {
             "timeout": self.timeout.as_secs(),
             "output": output,
             "prompt": self.prompt,
+            "printStdin": self.print_stdin,
         })
     }
 }
@@ -476,6 +480,7 @@ pub fn plan(request: &Request, host: &Host) -> Result<Plan, Box<Outcome>> {
         target: script.output.target,
         output_path: prepared.target.map(|(file, _)| file),
         prompt: prepared.prompt,
+        print_stdin: prepared.print_stdin,
         dropped_tools: prepared.dropped,
         warnings: script.warnings,
     })
@@ -488,6 +493,8 @@ struct Prepared {
     /// The output file, and whether to append.
     target: Option<(PathBuf, bool)>,
     prompt: String,
+    /// The prompt goes to the standard input.
+    print_stdin: bool,
     dropped: Vec<String>,
 }
 
@@ -511,6 +518,7 @@ fn execute(
         cancel,
         &prepared.dir,
         &prepared.argv,
+        prepared.print_stdin.then_some(prepared.prompt.as_str()),
         prepared.target,
         running,
     );
@@ -609,16 +617,33 @@ fn prepare(script: &Script, request: &Request, host: &Host) -> Result<Prepared, 
         None => harness.argv(call).map(|argv| (argv, Vec::new())),
     };
     let (argv, dropped) = built.map_err(refusal)?;
+    if !harness.print_stdin
+        && let Some((program, args)) = argv.split_first()
+    {
+        // the file that is started; a program that is not found fails later, as it is written
+        let file = process::resolve(program, request.path.as_deref());
+        let program = file.map_or_else(|_| program.into(), PathBuf::into_os_string);
+        // `print_args` are the end of the argv
+        let prompt_args = args.len().saturating_sub(harness.print_args.len());
+        process::check_length(
+            process::Platform::HERE,
+            &program.to_string_lossy(),
+            args,
+            prompt_args,
+        )
+        .map_err(refusal)?;
+    }
     Ok(Prepared {
         argv,
         dir,
         target,
         prompt,
+        print_stdin: harness.print_stdin,
         dropped,
     })
 }
 
-/// Starts the harness with `argv` in `dir` and applies the output `target` (the file, and whether
+/// Starts the harness with `argv` in `dir`, with `input` on its standard input, and applies the output `target` (the file, and whether
 /// to append). `running` is called while the harness runs.
 #[allow(clippy::too_many_arguments)] // the parts of one run that `prepare` has settled
 fn start(
@@ -629,6 +654,7 @@ fn start(
     cancel: &AtomicBool,
     dir: &Path,
     argv: &[String],
+    input: Option<&str>,
     target: Option<(PathBuf, bool)>,
     running: &mut dyn FnMut(),
 ) -> Outcome {
@@ -642,7 +668,7 @@ fn start(
     if cancel.load(Ordering::SeqCst) {
         return Outcome::new(Status::Cancelled, None);
     }
-    let finished = match process::run(argv, dir, search, script.timeout, cancel, running) {
+    let finished = match process::run(argv, input, dir, search, script.timeout, cancel, running) {
         Ok(finished) => finished,
         Err(e) => return Outcome::new(Status::Failed, Some(e)),
     };

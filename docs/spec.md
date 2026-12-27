@@ -96,7 +96,7 @@ An **unknown key**, at the top level, in an input or in `output`, is kept and gi
 - The expanded prompt is at most 256 KiB (262 144 bytes).
 - `body` and `output.path` are expanded in the same way.
 
-The prompt is passed to the harness as one argument, never through a shell, so quotes, `$()`, `;` and newlines in a value are text. Values are data inside the prompt and are not marked up: a script that reads text of others must expect prompt injection and keep its `tools` small.
+The prompt is passed to the harness on its standard input or as one argument, as its [definition](#harness-definitions) says, never through a shell, so quotes, `$()`, `;` and newlines in a value are text. Values are data inside the prompt and are not marked up: a script that reads text of others must expect prompt injection and keep its `tools` small.
 
 ### Format versions
 
@@ -162,7 +162,7 @@ A `<path|name>` of lowercase letters, digits and `-` only is the **name** of a p
 
 The runner reads the script file once: the content whose hash is compared is the content that runs. The command line checks no trust; a host that starts the scripts of a repository passes the expected hash.
 
-The harness runs in `{dir}` with no input, with the login of the user; the runner has no API key. A second run of the same file is refused while one runs, in any directory and also through another hard link. The lock is an operating system lock on the identity of the file (device and inode; Windows: volume and file index) below `locks/` of the state directory, so it goes with the process. A script that is replaced by a new file during a run counts as another one. The state directory is `agent-scripts` in the state directory of the platform (else its local data directory); `AGENT_SCRIPTS_STATE_DIR` (an absolute path) replaces it.
+The harness runs in `{dir}` with no input but the prompt of a definition with [`printStdin`](#harness-definitions), with the login of the user; the runner has no API key. A second run of the same file is refused while one runs, in any directory and also through another hard link. The lock is an operating system lock on the identity of the file (device and inode; Windows: volume and file index) below `locks/` of the state directory, so it goes with the process. A script that is replaced by a new file during a run counts as another one. The state directory is `agent-scripts` in the state directory of the platform (else its local data directory); `AGENT_SCRIPTS_STATE_DIR` (an absolute path) replaces it.
 
 At the `timeout`, and on cancel, the process tree of the harness ends: SIGTERM, then SIGKILL after 5 s; on Windows a job object. What the harness leaves running after it ended is ended the same way. Not found: on Linux a process that cleared its environment, left the session of the harness and lost its parent within half a second; on macOS a process that left the session and lost its parent within half a second. A runner killed with `kill -9` ends nothing on macOS and only the harness itself on Linux. SIGINT and SIGTERM cancel a run, as do SIGHUP and SIGQUIT unless they are ignored; on Windows Ctrl-C and Ctrl-Break.
 
@@ -187,20 +187,20 @@ The script is read before the first question, so a script that cannot be read or
 
 Says what `run` would do with the same arguments, and does nothing of it: it starts no process (not `git` either), writes no file and no [events](#events) and takes no lock. It takes every flag of `run`; `--no-events` and `--no-input` change nothing. It never [asks](#asking-for-inputs) for a missing input, also on a terminal. A library host calls `run::plan`.
 
-It prints the harness argv as a JSON array (the program as the definition names it), the working directory, the timeout in seconds, the output target (`file` and `append` with the file they would write) and the expanded prompt, as the harness gets it:
+It prints the harness argv as a JSON array (the program as the definition names it; the argv of the run), the working directory, the timeout in seconds, the output target (`file` and `append` with the file they would write) and the expanded prompt, as the harness gets it. The line before the prompt is `prompt (standard input):` when it goes to the standard input, else `prompt:`:
 
 ```text
-argv: ["claude","--setting-sources","user","--strict-mcp-config","--tools","","-p","Say hello."]
+argv: ["claude","--setting-sources","user","--strict-mcp-config","--tools","","-p"]
 dir: /home/me/repo
 timeout: 600 s
 output: file /home/me/repo/hello.md
-prompt:
+prompt (standard input):
 Say hello.
 ```
 
-With `--json` it prints one JSON object on one line, `{ argv, dir, timeout, output, prompt }`: `argv` an array of strings, `timeout` a number of seconds, `output` `{ target, path? }`. To a terminal, control characters are removed as for `run`. The warnings of the script and the dropped tools of a `--triggered` run go to standard error. Exit code 0.
+With `--json` it prints one JSON object on one line, `{ argv, dir, timeout, output, prompt, printStdin }`: `argv` an array of strings, `timeout` a number of seconds, `output` `{ target, path? }`, `printStdin` true when the prompt goes to the standard input. To a terminal, control characters are removed as for `run`. The warnings of the script and the dropped tools of a `--triggered` run go to standard error. Exit code 0.
 
-A `run --no-input` that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as a prompt too long for it).
+A `run --no-input` that would end before the harness starts ends `show` the same way: the same exit code, the same lines on standard error and, with `--json`, the same [result record](#result-record) in place of the plan. Not foreseen is what only the lock or the start of the process tell: a run of the script that is already running, a state directory that cannot be written and a program the system does not start (such as an argv that is too long for it for another reason than the prompt).
 
 ### `new`
 
@@ -236,11 +236,11 @@ Nothing is written and the exit code is 2 when the name is not a valid [name](#f
 | 6         | `refused`   | every other refusal; the harness was not started                                      |
 | 128 + n   | `cancelled` | signal n: 130 SIGINT, 143 SIGTERM, 129 SIGHUP, 131 SIGQUIT (Windows: 130)             |
 
-A run is refused for: an unknown or invalid script, another SHA-256, an unknown harness or one that cannot be limited, a `config.json` that cannot be understood, a value that is [not allowed](#tool-limits), a missing variable or input, a prompt over the limit, an output target or path that is not available, a directory that is none, a run of the script already running, and the limits of a triggered run.
+A run is refused for: an unknown or invalid script, another SHA-256, an unknown harness or one that cannot be limited, a `config.json` that cannot be understood, a value that is [not allowed](#tool-limits), a missing variable or input, a prompt over the limit of 256 KiB or [too long for an argument](#the-prompt), an output target or path that is not available, a directory that is none, a run of the script already running, and the limits of a triggered run.
 
 ## Harness definitions
 
-A harness definition says how an agent CLI is called in print mode: headless, the prompt as an argument, the answer on standard output. `claude` and `copilot` are built in.
+A harness definition says how an agent CLI is called in print mode: headless, the prompt on the standard input or as an argument, the answer on standard output. `claude` and `copilot` are built in.
 
 | Field           | Arguments                                                                    | Built-in `claude`                                |
 | --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------ |
@@ -250,12 +250,14 @@ A harness definition says how an agent CLI is called in print mode: headless, th
 | `maxTurnsArgs`  | added for a turn limit; `{turns}`; required for a script with one            | `--max-turns {turns}`                            |
 | `toolsArgs`     | the tools that exist, `{tools}`: the comma-joined names; required            | `--tools {tools}`                                |
 | `allowToolArgs` | repeated per tool entry, `{tool}`: the entry as written                      | `--allowedTools {tool}`                          |
-| `printArgs`     | the headless call, `{prompt}`; required                                      | `-p {prompt}`                                    |
+| `printArgs`     | the headless call; with `{prompt}`, required, unless `printStdin` is true    | `-p`                                             |
+| `printStdin`    | true or false (default): the prompt goes to the standard input               | true                                             |
 
 - The argv is `command`, `isolateArgs`, `modelArgs`, `maxTurnsArgs`, `toolsArgs`, `allowToolArgs` and `printArgs`, in this order. A placeholder is replaced inside an element; nothing goes through a shell.
+- With `printStdin` true, `printArgs` is passed as it is and the prompt goes to the standard input, unchanged, followed by the end of the input. Such a definition has no `{prompt}` in `printArgs`. A definition with both, or with neither, refuses the run. A library host that takes the argv of `Harness::argv` and starts it itself passes the prompt this way too.
 - A definition without `modelArgs` ignores the `model` of a script.
 - The first element of `command` is a program name, looked up in the absolute entries of `PATH`, or an absolute path. On Windows it must be an `.exe`; a `.cmd` or `.bat` file needs a shell.
-- The built-in `copilot` calls `copilot` with `--model`, `--available-tools`, `--allow-tool` and `-p`. It has no `isolateArgs`, because copilot reads `.github/copilot/settings.json` of the repository and has no flag to skip it, so **its scripts are refused**.
+- The built-in `copilot` calls `copilot` with `--model`, `--available-tools`, `--allow-tool` and `-p {prompt}`. It has no `isolateArgs`, because copilot reads `.github/copilot/settings.json` of the repository and has no flag to skip it, so **its scripts are refused**.
 
 `config.json` in the user config directory replaces a definition by its id, as a whole; definitions a library host passes replace both:
 
@@ -269,13 +271,14 @@ A harness definition says how an agent CLI is called in print mode: headless, th
       "allowToolArgs": ["--allowedTools", "{tool}"],
       "isolateArgs": ["--setting-sources", "user", "--strict-mcp-config"],
       "maxTurnsArgs": ["--max-turns", "{turns}"],
-      "printArgs": ["-p", "{prompt}"]
+      "printArgs": ["-p"],
+      "printStdin": true
     }
   }
 }
 ```
 
-Each field is an array of strings; a missing one is empty, another key is ignored. A file that is not valid JSON of this shape refuses the run.
+Each field but `printStdin` is an array of strings; a missing one is empty, a missing `printStdin` is false, another key is ignored. A file that is not valid JSON of this shape refuses the run.
 
 A library host may give a run its own `PATH` (`Request::path`): the program and `git` are looked up there, and both get it as their `PATH`.
 
@@ -287,9 +290,17 @@ The harness must not read allow rules, permission modes or hooks from the reposi
 
 `tools` is the whole permission of a script: the listed tools are the only ones that exist for the agent, and they run without a prompt. Every other tool is denied, since print mode cannot ask. An entry is a tool name of the harness (`Read`) or a rule in its syntax (`Bash(git status)`); names are not translated between harnesses. `toolsArgs` gets the names (the part before `(`, each once), `allowToolArgs` the entries. An empty `tools` passes the form of "no tools" (`--tools ""`).
 
-There is no key for the permission mode. A model, a tool entry or a tool name that is empty, starts with `-` or contains `bypassPermissions` refuses the run. A prompt that starts with `-` or is `bypassPermissions` gets a line break before it.
+There is no key for the permission mode. A model, a tool entry or a tool name that is empty, starts with `-` or contains `bypassPermissions` refuses the run. A prompt that is an argument and starts with `-` or is `bypassPermissions` gets a line break before it; one that goes to the standard input is unchanged.
 
-The prompt is one argument, so the system may refuse a long one before the 256 KiB limit (Linux: 128 KiB; Windows: 32 767 characters for the whole command line); the status is then `failed`.
+### The prompt
+
+A prompt on the standard input has the limit of 256 KiB only. A harness that does not read its input, ends early or writes much output while it reads changes nothing of the result, and the `timeout` and a cancel apply while the prompt is written.
+
+A prompt that is an argument also has the limit of the system. A longer one refuses the run (status `refused`, exit code 6) before the harness starts, with a message that names the size, the limit and `printStdin`:
+
+- **Linux:** 131 071 bytes for the argument that holds the prompt.
+- **Windows:** 32 766 UTF-16 units for the whole command line, quoted. The runner counts the quotes of every argument, so it may count a few units too many, never too few.
+- **macOS:** no limit below the 256 KiB of the prompt.
 
 ## Output targets
 
