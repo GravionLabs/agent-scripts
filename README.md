@@ -237,6 +237,8 @@ cargo build --release
 
 See [AGENTS.md](AGENTS.md) for the rules and the verify commands.
 
+CI tests a pull request on Linux. macOS and Windows run too when it changes code that starts a process or differs per system, `Cargo.toml`, the lockfile, the toolchain or `ci.yml`; a change of documents runs no Rust job. After the merge and for a release all three run. The label `ci:all-systems` runs all three once, for the present head of a pull request; to repeat it after a push, remove it and set it again.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
