@@ -32,8 +32,8 @@ enum Command {
     Run(RunArgs),
     /// Print what `run` would do, and do nothing of it.
     ///
-    /// The argv of the harness, the working directory, the timeout, the output target and the
-    /// expanded prompt. It starts no process, writes no file and takes no lock. Its failures and
+    /// The argv of the harness, the working directory, the timeout, the output target, the
+    /// expanded prompt and whether it goes to the standard input. It starts no process, writes no file and takes no lock. Its failures and
     /// exit codes are those of `run` before the harness starts.
     Show(RunArgs),
     /// Write a new script from a template.
@@ -462,7 +462,11 @@ fn print_plan(plan: &Plan) {
         output = format!("{output} {}", path.display());
     }
     out(&clean(&output));
-    out("prompt:");
+    out(if plan.print_stdin {
+        "prompt (standard input):"
+    } else {
+        "prompt:"
+    });
     out(&for_terminal(&plan.prompt, terminal));
 }
 

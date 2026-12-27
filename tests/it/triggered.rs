@@ -164,7 +164,9 @@ const DROPPED: [&str; 6] = [
 fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
     let s = Setup::new();
     let script = s.script(FRONT);
-    let (code, record, stderr) = s.triggered(&script, &[], &[]);
+    let input = s.path("input");
+    let env = [("FAKE_STDIN", input.to_str().unwrap())];
+    let (code, record, stderr) = s.triggered(&script, &[], &env);
     assert_eq!(code, 0, "{record} {stderr}");
     assert_eq!(record["text"], "answer");
     assert_eq!(record["droppedTools"], json!(DROPPED));
@@ -187,7 +189,8 @@ fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
             .get("additionalDirectories")
             .is_none()
     );
-    let prompt = after(&argv, "-p");
+    assert_eq!(argv.last().unwrap(), "-p");
+    let prompt = fs::read_to_string(input).unwrap();
     assert!(prompt.starts_with("do it\n"), "{prompt}");
     assert!(prompt.contains("NEEDS-DECISION:"), "{prompt}");
 }
@@ -196,7 +199,8 @@ fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
 fn a_manual_run_is_unchanged() {
     let s = Setup::new();
     let script = s.script(FRONT);
-    let out = s.run(&script, &[], &[]);
+    let input = s.path("input");
+    let out = s.run(&script, &[], &[("FAKE_STDIN", input.to_str().unwrap())]);
     assert_eq!(out.status.code(), Some(0));
     let record: Value = serde_json::from_slice(&out.stdout).unwrap();
     // the answer is what the harness printed, whatever it is
@@ -214,8 +218,9 @@ fn a_manual_run_is_unchanged() {
     for tool in ["Read", "Edit(docs/**)"].iter().chain(&DROPPED) {
         expected.extend(["--allowedTools".to_owned(), (*tool).to_owned()]);
     }
-    expected.extend(["-p", "do it"].map(str::to_owned));
+    expected.push("-p".to_owned());
     assert_eq!(s.argv(), expected);
+    assert_eq!(fs::read_to_string(input).unwrap(), "do it");
     // a marker in a manual run means nothing
     fs::remove_file(s.path("work/out.md")).unwrap();
     let out = s.run(&script, &[], &[("FAKE_STDOUT", "NEEDS-DECISION: x")]);

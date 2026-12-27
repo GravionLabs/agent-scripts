@@ -51,8 +51,12 @@ impl Setup {
         open.as_object_mut().unwrap().remove("isolateArgs");
         let mut missing = fake.clone();
         missing["command"] = json!(["no-such-program-agent-scripts"]);
+        let mut stdin = fake.clone();
+        stdin["printArgs"] = json!(["-p"]);
+        stdin["printStdin"] = json!(true);
         let config = json!({"harnesses": {
             "fake": fake, "unlimited": unlimited, "open": open, "missing": missing,
+            "stdin": stdin,
         }});
         fs::write(setup.path("config/config.json"), config.to_string()).unwrap();
         setup
@@ -160,6 +164,7 @@ fn show_prints_what_a_run_would_do_and_does_nothing_of_it() {
             "timeout": 90,
             "output": { "target": "append", "path": path.to_str().unwrap() },
             "prompt": "For ops: n.md [sel]",
+            "printStdin": false,
         })
     );
 
@@ -313,7 +318,10 @@ fn show_of_a_triggered_run_has_its_limits() {
     let prompt = plan["prompt"].as_str().unwrap();
     assert!(prompt.starts_with("Hi.\n\n---\n"), "{prompt}");
     assert!(prompt.contains("NEEDS-DECISION:"), "{prompt}");
-    assert_eq!(argv.last(), Some(&prompt));
+    // the built-in claude gets it on the standard input
+    assert_eq!(argv.last(), Some(&"-p"));
+    assert!(!argv.iter().any(|a| a.contains("NEEDS-DECISION")));
+    assert_eq!(plan["printStdin"], json!(true));
 
     let script = s.script(
         "protected",
@@ -345,4 +353,69 @@ fn a_plan_without_a_state_directory_is_refused_as_a_run_is() {
     let plan = run::plan(&request, &host).unwrap();
     assert_eq!(plan.argv[0], "claude");
     assert!(!s.path("state").exists() && !s.path("record").exists());
+}
+
+#[test]
+fn show_tells_that_the_prompt_goes_to_the_standard_input() {
+    let s = Setup::new();
+    let script = s.script("stdin", "harness: stdin", "- {selection}");
+    let selection = "a".repeat(200 * 1024);
+    fs::write(s.path("selection"), &selection).unwrap();
+    let file = s.path("selection");
+    let args = [
+        script.as_str(),
+        "--selection-file",
+        file.to_str().unwrap(),
+        "--no-events",
+    ];
+    let out = s.show(&[&args[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let plan = parsed(&out);
+    assert_eq!(plan["printStdin"], json!(true));
+    assert_eq!(
+        plan["argv"],
+        json!([FAKE, "--isolate", "--tools", "", "-p"])
+    );
+    assert_eq!(plan["prompt"], json!(format!("- {selection}")));
+    let out = s.show(&args);
+    let stdout = text(&out.stdout);
+    let (head, prompt) = stdout
+        .split_once("prompt (standard input):\n")
+        .expect("a prompt for the standard input");
+    assert_eq!(prompt, format!("- {selection}\n"));
+    assert!(
+        head.starts_with(&format!("argv: {}\n", plan["argv"])),
+        "{head}"
+    );
+    // the argv of the run is the one that was shown; without `git` only the harness is recorded
+    let git = format!("bin/git{}", std::env::consts::EXE_SUFFIX);
+    fs::remove_file(s.path(&git)).unwrap();
+    let out = s.call("run", &args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let record = fs::read_to_string(s.path("record")).unwrap();
+    let ran: Vec<&str> = record.split_terminator('\0').collect();
+    assert_eq!(ran[..ran.len() - 2], ["--isolate", "--tools", "", "-p"]);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn show_refuses_a_prompt_that_is_too_long_as_run_does() {
+    let s = Setup::new();
+    let script = s.script("long", "", "{selection}");
+    let file = s.path("selection");
+    fs::write(&file, "a".repeat(200 * 1024)).unwrap();
+    let args = [
+        script.as_str(),
+        "--selection-file",
+        file.to_str().unwrap(),
+        "--no-events",
+        "--json",
+    ];
+    let shown = s.show(&args);
+    let ran = s.call("run", &args);
+    assert!(!s.path("record").exists(), "a program started");
+    assert_eq!((shown.status.code(), ran.status.code()), (Some(6), Some(6)));
+    assert_eq!(text(&shown.stderr), text(&ran.stderr));
+    assert!(text(&shown.stderr).contains("printStdin"));
+    assert_eq!(parsed(&shown)["status"], json!("refused"));
 }

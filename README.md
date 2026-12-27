@@ -93,7 +93,7 @@ agent-scripts run summarize-file --file notes/a.md
 agent-scripts run .agents/scripts/summarize-file.md --file notes/a.md --input audience=ops --json
 ```
 
-`run <path|name>` takes a script file, or the name of a project or user script. An argument of lowercase letters, digits and `-` only is a name; write `./name` for such a file. The runner expands the prompt, starts the harness headless (print mode, no shell, no input) in the directory of the run and prints the answer.
+`run <path|name>` takes a script file, or the name of a project or user script. An argument of lowercase letters, digits and `-` only is a name; write `./name` for such a file. The runner expands the prompt, starts the harness headless (print mode, no shell, the prompt on its standard input or as an argument, as the [definition](#harnesses) says) in the directory of the run and prints the answer.
 
 | Flag                     | Value                                                                  |
 | ------------------------ | ---------------------------------------------------------------------- |
@@ -130,21 +130,21 @@ git diff | agent-scripts run review --selection-file -
 
 The expanded prompt, with such a selection, is still at most 256 KiB. A library host asks its own way with `run::run_prompting`.
 
-- **Tools:** the `tools` of the script are the only ones the agent has. The harness gets their names (the part before `(`) as the tools that exist and each entry as written as a tool that runs without a prompt. A model or tool entry that starts with `-` or names `bypassPermissions` is refused; a prompt that starts with `-` gets a line break before it.
+- **Tools:** the `tools` of the script are the only ones the agent has. The harness gets their names (the part before `(`) as the tools that exist and each entry as written as a tool that runs without a prompt. A model or tool entry that starts with `-` or names `bypassPermissions` is refused; a prompt that is an argument and starts with `-` gets a line break before it.
 - **Isolation:** the harness settings of the repository stay out (`claude`: `--setting-sources user --strict-mcp-config`); your own user settings apply. `copilot` reads `.github/copilot/settings.json` of the repository and has no flag to skip it, so its scripts are refused.
 - **Timeout and cancel:** the process tree of the harness ends: SIGTERM, then SIGKILL after 5 s; on Windows a job object. What a harness leaves running after it ended is ended the same way. On Linux a process that cleared its environment, left the session of the harness and lost its parent within half a second is not found. On macOS a process that left the session of the harness and lost its parent within half a second is not found. A runner that is killed (`kill -9`) ends nothing on macOS; on Linux only the harness itself ends, not what it started (Windows ends everything). Such leftovers do not hold the lock of the script.
 - **One run per script:** a second run of the same file is refused while one runs, also through another hard link to it. The file is the one on disk (device and inode; Windows: volume and file index), so a script that is replaced by a new file during a run, as some editors save, counts as another one.
 - **Output:** `file` writes a new file and never overwrites; `append` appends. Both stay inside the directory of the run, also through symlinks, and write only after an `ok` run. `append` refuses a target with more than one hard link, wherever the other names are: the run ends `error` and nothing is written. `replace` is left to a host application; the command line refuses it.
-- **Limits of the system:** the prompt is one argument of the harness, so the system may refuse a long one (Linux: 128 KiB; Windows: 32 767 characters for the whole command line). On Windows the harness must be an `.exe`; a `.cmd` file needs a shell.
+- **Limits of the system:** a prompt on the standard input (the built-in `claude`) may have the full 256 KiB. A prompt that is an argument is refused before the start (exit code 6) when it is too long for it: more than 131 071 bytes for the argument on Linux, more than 32 766 UTF-16 units for the whole quoted command line on Windows. The message names `printStdin`. On Windows the harness must be an `.exe`; a `.cmd` file needs a shell.
 
 ### Show
 
 ```sh
 agent-scripts show summarize-file --file notes/a.md          # what run would do
-agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, timeout, output, prompt }
+agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, timeout, output, prompt, printStdin }
 ```
 
-`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt. It starts no process, writes no file and no events and takes no lock. It never asks for a missing input, also on a terminal, and `--no-input` changes nothing. Where `run --no-input` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
+`show` takes the arguments of `run` and prints the harness argv, the working directory, the timeout (seconds), the output target and the expanded prompt, and says whether the prompt goes to the standard input. It starts no process, writes no file and no events and takes no lock. It never asks for a missing input, also on a terminal, and `--no-input` changes nothing. Where `run --no-input` would end before the harness starts, `show` ends with the same exit code and reason; what only the lock or the start of the process tell (a run already running) it does not see. Details: [`docs/spec.md`](docs/spec.md#show).
 
 ### Triggered runs
 
@@ -209,13 +209,14 @@ The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z
       "allowToolArgs": ["--allowedTools", "{tool}"],
       "isolateArgs": ["--setting-sources", "user", "--strict-mcp-config"],
       "maxTurnsArgs": ["--max-turns", "{turns}"],
-      "printArgs": ["-p", "{prompt}"]
+      "printArgs": ["-p"],
+      "printStdin": true
     }
   }
 }
 ```
 
-A definition without `toolsArgs` or `isolateArgs` runs no script. A definition of the file has no list of tools for [triggered runs](#triggered-runs). `command` starts with a program name of the `PATH` or an absolute path. A library host whose own `PATH` is short, such as a GUI app, sets `Request::path` (a list as the operating system writes it): the program name and `git` are then looked up there, and both processes get it as their `PATH`. Without it the `PATH` of the calling process is used. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
+With `printStdin` true (default false) `printArgs` is passed as it is and the prompt goes to the standard input, followed by the end of the input; without it `printArgs` needs `{prompt}`. A definition without `toolsArgs` or `isolateArgs`, with both `printStdin` and `{prompt}`, or with neither runs no script. A definition of the file has no list of tools for [triggered runs](#triggered-runs). `command` starts with a program name of the `PATH` or an absolute path. A library host whose own `PATH` is short, such as a GUI app, sets `Request::path` (a list as the operating system writes it): the program name and `git` are then looked up there, and both processes get it as their `PATH`. Without it the `PATH` of the calling process is used. The environment variables `AGENT_SCRIPTS_CONFIG_DIR` and `AGENT_SCRIPTS_STATE_DIR` (absolute paths) replace the config directory and the directory of the run locks.
 
 ## Install
 

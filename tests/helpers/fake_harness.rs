@@ -4,6 +4,10 @@
 //! - `FAKE_RECORD`: writes its arguments, its working directory and `FAKE_MARK` there, one
 //!   NUL-terminated value each.
 //! - `FAKE_PATH`: a file it writes its `PATH` into.
+//! - `FAKE_FLOOD`: a number of bytes it writes to standard output and to standard error, before it
+//!   reads its input.
+//! - `FAKE_STDIN`: a file it writes its standard input into, read up to the end. Without it the input
+//!   is never read.
 //! - `FAKE_STDOUT`, `FAKE_STDERR`: what it prints.
 //! - `FAKE_WRITE`: lines `<path>=<content>`, files it writes; a `\r` in the content is a line break.
 //! - `FAKE_DELETE`: a file it deletes.
@@ -21,7 +25,7 @@
 
 use std::env::VarError;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -54,6 +58,16 @@ fn main() {
     if let Ok(file) = var("FAKE_PATH") {
         let path = std::env::var_os("PATH").unwrap_or_default();
         fs::write(file, path.as_encoded_bytes()).expect("path");
+    }
+    if let Ok(bytes) = var("FAKE_FLOOD") {
+        let flood = vec![b'.'; bytes.parse().expect("bytes")];
+        std::io::stdout().write_all(&flood).expect("flood");
+        std::io::stderr().write_all(&flood).expect("flood");
+    }
+    if let Ok(file) = var("FAKE_STDIN") {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).expect("input");
+        fs::write(file, input).expect("input");
     }
     if let Ok(files) = var("FAKE_WRITE") {
         for line in files.lines() {

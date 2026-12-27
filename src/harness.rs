@@ -17,8 +17,12 @@ pub struct Harness {
     pub command: Vec<String>,
     /// Added when the script sets a model; `{model}` is replaced inside an element.
     pub model_args: Vec<String>,
-    /// The headless call; `{prompt}` is replaced inside an element.
+    /// The headless call; `{prompt}` is replaced inside an element. With `print_stdin` it is passed
+    /// as it is.
     pub print_args: Vec<String>,
+    /// The prompt goes to the standard input of the harness instead of into `print_args`, which
+    /// then cannot have `{prompt}` (`printStdin` in `config.json`).
+    pub print_stdin: bool,
     /// The tools that exist; `{tools}` is replaced by the comma-joined tool names.
     pub tools_args: Vec<String>,
     /// Repeated per tool entry; `{tool}` is replaced by the entry as written.
@@ -107,7 +111,8 @@ pub fn builtins() -> Vec<Harness> {
             id: "claude".into(),
             command: strings(&["claude"]),
             model_args: strings(&["--model", "{model}"]),
-            print_args: strings(&["-p", "{prompt}"]),
+            print_args: strings(&["-p"]),
+            print_stdin: true,
             tools_args: strings(&["--tools", "{tools}"]),
             allow_tool_args: strings(&["--allowedTools", "{tool}"]),
             isolate_args: strings(&["--setting-sources", "user", "--strict-mcp-config"]),
@@ -119,6 +124,7 @@ pub fn builtins() -> Vec<Harness> {
             command: strings(&["copilot"]),
             model_args: strings(&["--model", "{model}"]),
             print_args: strings(&["-p", "{prompt}"]),
+            print_stdin: false,
             tools_args: strings(&["--available-tools", "{tools}"]),
             allow_tool_args: strings(&["--allow-tool", "{tool}"]),
             isolate_args: Vec::new(),
@@ -178,11 +184,19 @@ fn parse(id: &str, entry: &Value) -> Result<Harness, String> {
             .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_owned)).collect())
             .ok_or_else(|| format!("{key} must be an array of strings"))
     };
+    let flag = |key: &str| -> Result<bool, String> {
+        entry.get(key).map_or(Ok(false), |value| {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("{key} must be true or false"))
+        })
+    };
     Ok(Harness {
         id: id.to_owned(),
         command: list("command")?,
         model_args: list("modelArgs")?,
         print_args: list("printArgs")?,
+        print_stdin: flag("printStdin")?,
         tools_args: list("toolsArgs")?,
         allow_tool_args: list("allowToolArgs")?,
         isolate_args: list("isolateArgs")?,
@@ -241,6 +255,10 @@ impl Harness {
     /// The argv of a call: `command`, `isolate_args`, `model_args` when a model is set,
     /// `tools_args`, `allow_tool_args` per tool entry, `print_args`. An error is the reason why the
     /// call is refused: the harness cannot be limited, or a value of the script is not allowed.
+    ///
+    /// With [`Harness::print_stdin`] (the built-in `claude`) the argv does **not** hold the prompt:
+    /// whoever starts it has to write [`Call::prompt`], unchanged, to the standard input of the
+    /// process and then close it.
     pub fn argv(&self, call: Call<'_>) -> Result<Vec<String>, String> {
         let id = &self.id;
         if self.command.first().is_none_or(|p| p.trim().is_empty()) {
@@ -261,11 +279,7 @@ impl Harness {
                 "the harness {id:?} has no toolsArgs with {{tools}}, so its tools cannot be limited"
             ));
         }
-        if !takes(&self.print_args, "{prompt}") {
-            return Err(format!(
-                "the harness {id:?} has no printArgs with {{prompt}}"
-            ));
-        }
+        self.takes_prompt()?;
 
         let mut argv = self.command.clone();
         argv.extend(self.isolate_args.iter().cloned());
@@ -310,13 +324,13 @@ impl Harness {
         if self.command.first().is_none_or(|p| p.trim().is_empty()) {
             return Err(format!("the harness {id:?} has no command"));
         }
+        self.takes_prompt()?;
         if !takes(&self.tools_args, "{tools}")
-            || !takes(&self.print_args, "{prompt}")
             || !takes(&limits.settings_args, "{settings}")
             || limits.args.is_empty()
         {
             return Err(format!(
-                "the harness {id:?} cannot limit a triggered run: it needs toolsArgs, printArgs, triggered args and settings args"
+                "the harness {id:?} cannot limit a triggered run: it needs toolsArgs, triggered args and settings args"
             ));
         }
         let mut argv = self.command.clone();
@@ -376,8 +390,26 @@ impl Harness {
         Ok(TriggeredArgv { argv, dropped })
     }
 
-    /// Appends `print_args` with the prompt.
+    /// The prompt has exactly one way to the harness: `{prompt}` in `print_args`, or `print_stdin`.
+    fn takes_prompt(&self) -> Result<(), String> {
+        let id = &self.id;
+        match (self.print_stdin, takes(&self.print_args, "{prompt}")) {
+            (true, true) => Err(format!(
+                "the harness {id:?} has printStdin, so its printArgs cannot have {{prompt}}"
+            )),
+            (false, false) => Err(format!(
+                "the harness {id:?} has neither printStdin nor printArgs with {{prompt}}"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Appends `print_args`, with the prompt unless it goes to the standard input.
     fn print(&self, argv: &mut Vec<String>, prompt: &str) {
+        if self.print_stdin {
+            argv.extend(self.print_args.iter().cloned());
+            return;
+        }
         // A prompt such as a Markdown list starts with `-`, which a harness reads as an option.
         let guarded;
         let prompt = if prompt.starts_with('-') || prompt == BYPASS {
@@ -445,7 +477,6 @@ mod tests {
                 "--allowedTools",
                 "Grep",
                 "-p",
-                "do {tools} $(x)\n'y'",
             ]
         );
     }
@@ -461,8 +492,7 @@ mod tests {
                 "--strict-mcp-config",
                 "--tools",
                 "",
-                "-p",
-                "p"
+                "-p"
             ]
         );
     }
@@ -547,7 +577,7 @@ mod tests {
                 ..claude()
             },
             Harness {
-                print_args: strings(&["-p"]),
+                print_stdin: false,
                 ..claude()
             },
             Harness {
@@ -577,6 +607,70 @@ mod tests {
         refusal(&claude(), None, &["-x(y)"]);
     }
 
+    /// A harness that gets the prompt as an argument.
+    fn argument() -> Harness {
+        Harness {
+            print_args: strings(&["-p", "{prompt}"]),
+            print_stdin: false,
+            ..claude()
+        }
+    }
+
+    #[test]
+    fn the_prompt_goes_one_way_and_the_message_names_the_field() {
+        assert!(claude().print_stdin);
+        assert!(!builtins()[1].print_stdin);
+        let both = Harness {
+            print_stdin: true,
+            ..argument()
+        };
+        let neither = Harness {
+            print_stdin: false,
+            ..claude()
+        };
+        let call = Call {
+            model: None,
+            max_turns: None,
+            tools: &[],
+            prompt: "p",
+        };
+        for harness in [both, neither] {
+            let plain = harness.argv(call).unwrap_err();
+            assert!(plain.contains("printStdin"), "{plain}");
+            let triggered = harness.triggered_argv(call, "//w", true).unwrap_err();
+            assert_eq!(triggered, plain);
+        }
+        // `printArgs` as they are, also none
+        let bare = Harness {
+            print_args: Vec::new(),
+            ..claude()
+        };
+        assert_eq!(bare.argv(call).unwrap().last().unwrap(), "");
+        let braces = Harness {
+            print_args: strings(&["--run={other}"]),
+            ..claude()
+        };
+        assert_eq!(braces.argv(call).unwrap().last().unwrap(), "--run={other}");
+    }
+
+    #[test]
+    fn print_stdin_of_the_config_is_true_or_false() {
+        for (entry, expected) in [
+            (r#"{}"#, Some(false)),
+            (r#"{"printStdin": false}"#, Some(false)),
+            (r#"{"printStdin": true}"#, Some(true)),
+            (r#"{"printStdin": "true"}"#, None),
+            (r#"{"printStdin": 1}"#, None),
+            (r#"{"printStdin": null}"#, None),
+        ] {
+            let got = parse("h", &serde_json::from_str(entry).unwrap());
+            match expected {
+                Some(expected) => assert_eq!(got.unwrap().print_stdin, expected, "{entry}"),
+                None => assert_eq!(got.unwrap_err(), "printStdin must be true or false"),
+            }
+        }
+    }
+
     #[test]
     fn a_prompt_never_starts_like_an_option() {
         for prompt in [
@@ -585,7 +679,7 @@ mod tests {
             "- a list",
             "bypassPermissions",
         ] {
-            let got = argv(&claude(), None, &[], prompt);
+            let got = argv(&argument(), None, &[], prompt);
             assert_eq!(got.last().unwrap(), &format!("\n{prompt}"));
         }
     }
@@ -633,7 +727,6 @@ mod tests {
             "--settings",
             &settings,
             "-p",
-            "\n- p",
         ]));
         assert_eq!(got.argv, expected);
         assert!(
