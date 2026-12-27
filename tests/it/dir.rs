@@ -227,15 +227,6 @@ fn dot_dot_is_resolved_before_the_root_is_searched() {
     assert_ne!(dir::project_root(&repo.join("..")), repo);
 }
 
-#[test]
-fn the_user_scripts_are_in_the_config_directory() {
-    // reads only the platform's path, nothing on disk
-    assert_eq!(
-        dir::user_scripts_dir(),
-        dirs::config_dir().map(|c| c.join("agent-scripts").join("scripts"))
-    );
-}
-
 /// Links `link` to a target that does not exist. `false`, with the reason on standard error, where
 /// this user cannot create symlinks (Windows without the privilege).
 fn dangling_link(link: &Path) -> bool {
@@ -332,4 +323,150 @@ fn a_dangling_workflow_link_is_invalid_and_keeps_its_name() {
     // a new script of that name would clash with it
     let error = dir::create(dir::Place::Project(root), "a", "claude", false).unwrap_err();
     assert!(error.contains("is the name of the workflow"), "{error}");
+}
+
+/// The binary with the home `tmp/home` and the user config directory of the platform's rule.
+#[cfg(unix)]
+fn at_home(tmp: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
+    isolate(&mut command, &tmp.join("home"))
+        .args(args)
+        .current_dir(tmp.join("repo"))
+        .envs(env.iter().copied())
+        .output()
+        .expect("the agent-scripts binary starts")
+}
+
+/// A home with a repository beside it, and the new and the old macOS config directory in it.
+#[cfg(unix)]
+fn two_directories(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    fs::create_dir_all(tmp.join("repo/.git")).unwrap();
+    (
+        tmp.join("home/.config/agent-scripts"),
+        tmp.join("home/Library/Application Support/agent-scripts"),
+    )
+}
+
+/// The names that `out` lists, and the lines of its standard error.
+#[cfg(unix)]
+fn listed(out: &Output) -> (Vec<String>, Vec<String>) {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let names = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    (names, stderr.lines().map(str::to_owned).collect())
+}
+
+/// Asserts that `stderr` is the one warning about `old` and `new`, with what to do.
+#[cfg(unix)]
+fn warned(stderr: &[String], old: &Path, new: &Path, what: &str) {
+    assert_eq!(stderr.len(), 1, "{stderr:?}");
+    let line = &stderr[0];
+    assert!(line.starts_with("warning: "), "{line}");
+    for part in [&old.display().to_string(), &new.display().to_string()] {
+        assert!(line.contains(part.as_str()), "{line}");
+    }
+    assert!(line.contains(what), "{line}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_old_macos_directory_is_used_as_a_whole_until_the_new_one_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path();
+    let (new, old) = two_directories(tmp);
+    // a harness only the old `config.json` defines
+    let fake = serde_json::json!({"harnesses": {"mine": {
+        "command": [env!("CARGO_BIN_EXE_fake-harness")],
+        "printArgs": ["-p", "{prompt}"],
+    }}});
+    write(&old, "config.json", &fake.to_string());
+    write(&old.join("scripts"), "a.md", &script("{}", "a"));
+
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
+    assert_eq!(names, ["a"]);
+    warned(&stderr, &old, &new, "move it to");
+
+    // the new script hides nothing: it goes beside the others, with the harness of the old config
+    let out = at_home(tmp, &["new", "b", "--user", "--harness", "mine"], &[]);
+    let (printed, stderr) = listed(&out);
+    assert_eq!(printed.len(), 1);
+    warned(&stderr, &old, &new, "move it to");
+    assert!(old.join("scripts/b.md").is_file());
+    assert!(!new.exists(), "the new directory was created");
+
+    // one warning per call, also for a command that fails, and the exit code stays
+    let out = at_home(tmp, &["run", "nope", "--json"], &[]);
+    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("old user config directory").count(),
+        1,
+        "{stderr}"
+    );
+    let record: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(record["status"], "refused");
+
+    // once both exist, only the new one counts
+    write(&new.join("scripts"), "c.md", &script("{}", "c"));
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
+    assert_eq!(names, ["c"]);
+    warned(&stderr, &old, &new, "is not read");
+    // nothing was moved or removed
+    for file in ["config.json", "scripts/a.md", "scripts/b.md"] {
+        assert!(old.join(file).is_file(), "{file}");
+    }
+    assert!(!new.join("config.json").exists());
+
+    // a replaced directory: the old one is not looked at
+    let replaced = tmp.join("replaced");
+    write(&replaced.join("scripts"), "d.md", &script("{}", "d"));
+    let env = [("AGENT_SCRIPTS_CONFIG_DIR", replaced.as_path())];
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &env));
+    assert_eq!(names, ["d"]);
+    assert!(stderr.is_empty(), "{stderr:?}");
+
+    // a link makes both one directory
+    fs::remove_dir_all(&new).unwrap();
+    std::os::unix::fs::symlink(&old, &new).unwrap();
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
+    assert_eq!(names, ["a", "b"]);
+    assert!(stderr.is_empty(), "{stderr:?}");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn the_macos_directory_is_not_read_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path();
+    let (_, old) = two_directories(tmp);
+    write(&old.join("scripts"), "a.md", &script("{}", "a"));
+    let (names, stderr) = listed(&at_home(tmp, &["list"], &[]));
+    assert!(
+        names.is_empty() && stderr.is_empty(),
+        "{names:?} {stderr:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn xdg_config_home_counts_when_it_is_an_absolute_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path();
+    let (default, _) = two_directories(tmp);
+    write(&default.join("scripts"), "home.md", &script("{}", "a"));
+    let xdg = tmp.join("xdg");
+    write(
+        &xdg.join("agent-scripts/scripts"),
+        "xdg.md",
+        &script("{}", "a"),
+    );
+
+    let env = [("XDG_CONFIG_HOME", xdg.as_path())];
+    assert_eq!(listed(&at_home(tmp, &["list"], &env)).0, ["xdg"]);
+    // relative from the repository, where it would name the same directory
+    let env = [("XDG_CONFIG_HOME", Path::new("../xdg"))];
+    assert_eq!(listed(&at_home(tmp, &["list"], &env)).0, ["home"]);
 }

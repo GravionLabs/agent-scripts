@@ -191,10 +191,12 @@ pub struct Host {
 impl Host {
     /// The files and directories of the user.
     pub fn user() -> Host {
+        // resolved once: both are in one directory, also while it is being created
+        let config = dir::user_config_dir();
         Host {
             harnesses: Vec::new(),
-            config_file: dir::user_config_dir().map(|d| d.join("config.json")),
-            user_scripts: dir::user_scripts_dir(),
+            config_file: config.as_ref().map(|d| d.join("config.json")),
+            user_scripts: config.map(|d| d.join("scripts")),
             state_dir: dir::state_dir(),
             replace: false,
             events: true,

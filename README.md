@@ -68,9 +68,23 @@ agent-scripts validate .agents/scripts/summarize-file.md   # exit code 0, or 2 w
 agent-scripts list [<dir>]                                 # name, source, harness, valid or the reason
 ```
 
-`list` shows the project scripts (`.agents/scripts/*.md` and the gh-aw workflows of `.github/workflows/*.md` in the root of the repository that holds `<dir>`, default the current directory) and the user scripts (`agent-scripts/scripts/*.md` in the user config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). A project script replaces the user script of the same name.
+`list` shows the project scripts (`.agents/scripts/*.md` and the gh-aw workflows of `.github/workflows/*.md` in the root of the repository that holds `<dir>`, default the current directory) and the user scripts (`scripts/*.md` in the [user config directory](#user-config-directory)). A project script replaces the user script of the same name.
 
 `new <name> [--user] [--harness <id>] [--force]` writes a valid script with comments and no tools to `.agents/scripts/<name>.md` in the repository root, with `--user` to the user scripts, and prints the file. It exits 2 and writes nothing for an invalid name, an unknown harness, a name another script or workflow has, and, without `--force`, an existing file.
+
+### User config directory
+
+The user scripts (`scripts/`) and `config.json` are in one directory:
+
+| Platform | Directory                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------ |
+| Linux    | `$XDG_CONFIG_HOME/agent-scripts` (an absolute path), else `~/.config/agent-scripts`         |
+| macOS    | `$XDG_CONFIG_HOME/agent-scripts` (an absolute path), else `~/.config/agent-scripts`         |
+| Windows  | `%APPDATA%\agent-scripts`                                                                  |
+
+`AGENT_SCRIPTS_CONFIG_DIR` (an absolute path) replaces it on every platform.
+
+On macOS the directory up to 0.3, `~/Library/Application Support/agent-scripts`, is read by the next minor release only (the 0.4 releases). It is used as a whole while the directory above does not exist, also by `new --user`; when both exist, only the new one is used. Either way a warning on standard error says what to do, until you move your files and remove the old directory. agent-scripts moves and deletes nothing. See the [specification](docs/spec.md#discovery).
 
 ## Run
 
@@ -138,7 +152,7 @@ agent-scripts show summarize-file --file notes/a.md --json   # { argv, dir, time
 
 - **Harness:** only a definition with a list of tools for triggered runs can run: the built-in `claude`, at version 2.1.259 or later (an older one rejects the flags, so the run is an `error`). `copilot` is refused until its tool names are verified. A definition in `config.json` has no such list, so a script of a replaced `claude` is refused.
 - **Tools:** the agent gets the tools of the script that are on the list, for `claude` `Read`, `Grep`, `Glob`, `Edit` and `Write`. A trigger never adds one. Shell, subagents, MCP and network tools are dropped, and so is every rule the runner cannot prove to stay inside `{dir}`: a scope must be a relative path or glob without `..` (`Edit(docs/**)`), or the same below `{dir}`; `Grep` and `Glob` take no scope. A scope limits writing; reading is open in all of `{dir}`. `Edit` rules cover `Write`, so the write scopes of a script count for both. The dropped entries are in `droppedTools` of the record, on standard error and in the events.
-- **Directory:** `{dir}` is used with its symlinks resolved, and the file tools stay inside it. A run is refused when the directory is the home directory or contains it, when it contains or lies in the configuration of poimen, the runner or `claude`, or when its path cannot be written into a permission rule (`*`, `?`, `[`, `]`, `{`, `}`, a backslash on Unix, a Windows network path).
+- **Directory:** `{dir}` is used with its symlinks resolved, and the file tools stay inside it. A run is refused when the directory is the home directory or contains it, when it contains or lies in the configuration of poimen, the runner (on macOS also the [old directory](#user-config-directory)) or `claude`, or when its path cannot be written into a permission rule (`*`, `?`, `[`, `]`, `{`, `}`, a backslash on Unix, a Windows network path).
 - **Never written:** at any depth and in any case, a path with a component `.git`, `.agents`, `.claude`, `.poimen`, `.vscode`, `.github`, `.husky`, `.envrc`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. This holds for the agent and for the `path` of the output targets `file` and `append`. In a directory whose own path has such a component the writing tools are dropped.
 - **No settings:** `claude` gets `--restricted --safe-mode --setting-sources "" --strict-mcp-config` with an empty MCP config, `--permission-mode dontAsk --permission-prompts none` and the permission rules of the runner: no hooks, plugins, skills, memory files (also no `CLAUDE.md`), allow rules, additional directories or MCP servers of the user or the repository. Your login is used. Settings managed by an administrator still apply.
 - **git:** for `changedFiles`, `git status` starts no hook, file system monitor or filter of any git configuration.
@@ -183,7 +197,7 @@ The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z
 
 ### Harnesses
 
-`claude` and `copilot` are built in. `config.json` in the user config directory (`~/.config/agent-scripts/` on Linux) replaces a definition by its id, as a whole:
+`claude` and `copilot` are built in. `config.json` in the [user config directory](#user-config-directory) replaces a definition by its id, as a whole:
 
 ```json
 {

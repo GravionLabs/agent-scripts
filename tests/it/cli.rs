@@ -167,17 +167,12 @@ fn list_shows_name_source_harness_and_state() {
     }
 }
 
-// dirs::config_dir() follows these variables only on Unix.
+// Windows takes its config directory from the system, not from the variables of a test.
 #[cfg(unix)]
 #[test]
 fn list_merges_the_user_scripts_of_the_config_directory() {
     let tmp = project();
-    let config = if cfg!(target_os = "macos") {
-        tmp.path().join("Library/Application Support")
-    } else {
-        tmp.path().join("config")
-    };
-    let user = config.join("agent-scripts/scripts");
+    let user = tmp.path().join("config/agent-scripts/scripts");
     fs::create_dir_all(&user).unwrap();
     fs::write(user.join("mine.md"), "---\nharness: copilot\n---\nHi.\n").unwrap();
     fs::write(user.join("summarize-file.md"), "---\n{}\n---\nHi.\n").unwrap();

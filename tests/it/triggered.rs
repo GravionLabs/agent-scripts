@@ -273,6 +273,48 @@ fn the_home_directory_and_the_configuration_are_refused() {
     assert!(stderr.contains("permission rule"), "{stderr}");
 }
 
+/// Without `AGENT_SCRIPTS_CONFIG_DIR`: neither directory of the rule, whichever is in use.
+#[cfg(unix)]
+#[test]
+fn both_config_directories_of_the_platform_are_refused() {
+    let s = Setup::new();
+    let script = s.script("tools: []");
+    // outside the home, so nothing else protects it
+    let new = s.path("xdg/agent-scripts");
+    let old = s.path("home/Library/Application Support/agent-scripts");
+    fs::create_dir_all(&old).unwrap();
+    let env = [
+        ("AGENT_SCRIPTS_CONFIG_DIR", ""),
+        ("XDG_CONFIG_HOME", s.path("xdg").to_str().unwrap()),
+    ]
+    .map(|(name, value)| (name, value.to_owned()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let mut dirs = vec![new.clone()];
+    if cfg!(target_os = "macos") {
+        dirs.push(old);
+    }
+    // first the old one is in use on macOS, then the new one
+    for new_exists in [false, true] {
+        if new_exists {
+            fs::create_dir_all(&new).unwrap();
+        }
+        for dir in &dirs {
+            // a directory that does not exist cannot be the one of a run: its parent holds it
+            let dir = if dir.exists() {
+                dir.as_path()
+            } else {
+                dir.parent().unwrap()
+            };
+            fs::create_dir_all(dir).unwrap();
+            let args = ["--dir", dir.to_str().unwrap()];
+            let (code, record, stderr) = s.triggered(&script, &args, &env);
+            assert_eq!((code, &record["status"]), (6, &json!("refused")), "{dir:?}");
+            assert!(stderr.contains("user configuration"), "{dir:?}: {stderr}");
+            assert!(!s.started(), "the harness started");
+        }
+    }
+}
+
 #[test]
 fn a_decision_or_a_denied_call_ends_the_run_as_error_without_the_output() {
     let s = Setup::new();
