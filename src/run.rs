@@ -109,7 +109,8 @@ pub struct Outcome {
     pub warnings: Vec<Issue>,
     /// What the harness wrote to its standard error.
     pub stderr: String,
-    /// Why the events of the run are missing or incomplete. It changes nothing else of the run.
+    /// Why the events of the run are missing or incomplete, or old run files were not deleted. It
+    /// changes nothing else of the run.
     pub events_warning: Option<String>,
 }
 

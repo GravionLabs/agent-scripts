@@ -81,6 +81,41 @@ pub(crate) fn resolve(program: &str, search: Option<&OsStr>) -> Result<PathBuf, 
     Ok(found)
 }
 
+/// Whether the process `pid` of this host is running; `true` when that cannot be told.
+#[cfg(unix)]
+pub(crate) fn alive(pid: u32) -> bool {
+    // 0 and a negative number name groups of processes
+    let Some(pid) = i32::try_from(pid).ok().filter(|&pid| pid > 0) else {
+        return true;
+    };
+    // SAFETY: the signal 0 sends nothing, it only asks for the process.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Whether the process `pid` of this host is running; `true` when that cannot be told.
+#[cfg(windows)]
+pub(crate) fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: the handle is checked, used only while it is open and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return GetLastError() != ERROR_INVALID_PARAMETER;
+        }
+        let mut code = 0;
+        let told = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        !told || code == STILL_ACTIVE as u32
+    }
+}
+
 #[cfg(unix)]
 fn is_program(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -627,6 +662,21 @@ mod tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_is_alive_until_it_has_ended() {
+        assert!(alive(std::process::id()));
+        // no test name has this filter: the test binary ends at once
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no-such-test"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        assert!(!alive(pid));
+    }
 
     #[test]
     fn a_command_is_never_looked_up_in_the_directory_of_the_run() {

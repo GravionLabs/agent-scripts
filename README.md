@@ -180,6 +180,8 @@ A run writes one run in the [agent-events](https://github.com/GravionLabs/agent-
 
 `origin` says where the run comes from: `repo` (`owner/repo` of the remote `origin`, else the absolute path of the repository; the same for all its worktrees), `branch`, `worktree` (its absolute path) and `host` (the host name). A value that does not exist is left out: a run outside a git working tree has no `repo`, `branch` and `worktree`, and one with a detached `HEAD` no `branch`. A user name, password or token in the URL of the remote is never written. The run files of all repositories are in one directory and hold the host name and absolute paths.
 
+After its end a run deletes old run files: of its repository (`origin.repo`) at most 100 finished or abandoned runs stay, the oldest (modification time) go first, each with its `<run>.commands/`. This counts the runs of every writer of that directory, not only those of agent-scripts. A run outside a repository does the same with the runs that have an `origin` without `repo`. A running run, the runs of other repositories and runs without `origin` are never deleted. A run without `run.finished` is abandoned when its process (`jsonl-file.pid`) is gone on this host, or its file has not changed for one hour. A failed delete is a warning on standard error and never fails the run. See the [specification](docs/spec.md#events).
+
 Up to 0.3.0 the run files were in `<git-common-dir>/.agents/events/`. Nothing is written to, moved from or deleted in that directory any more.
 
 | Status      | `outcome`   | `reason`    |
@@ -195,7 +197,7 @@ A run that is refused before the script is read (an unknown or invalid script, a
 
 A [triggered run](#triggered-runs) that needs a decision ends with the reason `needs-decision`, one with a denied tool call with `tool-denied` and the tools in `text`. The tool entries it dropped are in `agent-scripts.droppedTools` of `task.finished` and `run.finished` (a very long list is cut).
 
-The environment variable `AGENT_EVENTS_DIR` (an absolute path) replaces that directory. The runner deletes no old run files.
+The environment variable `AGENT_EVENTS_DIR` (an absolute path) replaces that directory.
 
 The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`); without it the run id is a UUIDv7. A run file is only ever created anew: with an id that is not valid or has a file already, a relative `AGENT_EVENTS_DIR`, and after a failed write, the run goes on and a warning goes to stderr.
 

@@ -388,8 +388,21 @@ A user name, password or token in the URL of the remote is never written; a URL 
 - A triggered run that needs a decision has the reason `needs-decision`, one with a denied tool call `tool-denied` and the tools in `text`. Dropped tools are in `agent-scripts.droppedTools` of `task.finished` and `run.finished`; a long list is cut.
 - `AGENT_EVENTS_DIR` (an absolute path) replaces `<dir>`. `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`); without it the id is a UUIDv7.
 - A run file is only created anew. With an invalid id, an existing file, a relative `AGENT_EVENTS_DIR` or a failed write the run goes on, unchanged, with a warning on standard error.
-- The runner deletes no old run files. It writes, moves and deletes nothing in `<git-common-dir>/.agents/events/`, where runs were written up to 0.3.0.
+- After its end a run deletes old run files of `<dir>`, by the retention of the binding (below).
+- It writes, moves and deletes nothing in `<git-common-dir>/.agents/events/`, where runs were written up to 0.3.0.
 - Without `git` on the `PATH` the run is written with `host` only as `origin`, with a warning on standard error.
+
+### Retention
+
+After `run.finished`, a run whose file it created deletes run files of `<dir>`:
+
+- It counts the finished or abandoned runs of its own `origin.repo`, its own run among them, whoever wrote them. A run without `origin.repo` (outside a git repository, or without `git`) counts the runs that have an `origin` without `repo`.
+- When there are more than 100, it deletes the oldest (modification time) until 100 are left. Age alone deletes nothing.
+- A run is finished with a `run.finished`. Without one it is abandoned when its file has not changed for one hour, or when it ran on this host (`origin.host`) and no process has its `jsonl-file.pid`; on another host, or without a pid, the age alone decides.
+- Never deleted: a running run, the runs of other repositories, runs without `origin` or without a readable `run.started`, and files whose name is not a run id with `.jsonl`.
+- `<run>.commands/` is deleted with `<run>.jsonl`, before it: when it cannot be deleted, the run file stays.
+- Nothing is deleted when `<dir>` is a directory `.agents/events`, the legacy directory of a repository, also when `AGENT_EVENTS_DIR` names it.
+- What another writer has deleted in the meantime is no failure. Any other failure is a warning on standard error; the run and its exit code are as without it.
 
 ## GitHub Agentic Workflows
 
