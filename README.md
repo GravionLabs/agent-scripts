@@ -176,7 +176,11 @@ The command line checks no trust: it runs the file you name. A host that starts 
 
 ### Events
 
-A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format to `<git-common-dir>/.agents/events/<run>.jsonl`, which displays such as the Runs view of poimen read. It holds `run.started` (the script name as the title, the harness, the model, the process id), one task for the script, a `progress` of it every 5 minutes while the harness runs (so a long run is not taken for an abandoned one; `AGENT_SCRIPTS_PROGRESS_MS` shortens the interval for tests), `task.finished` and `run.finished`; never the prompt or the answer. Outside a git working tree, or with `--no-events`, nothing is written.
+A run writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format to `<dir>/<run>.jsonl`, which displays such as the Runs view of poimen read. `<dir>` is one directory per user, created when it is missing: `$XDG_STATE_HOME/agent-events/` when that is an absolute path, else `~/.local/state/agent-events/` (Linux and macOS), or `%LOCALAPPDATA%\agent-events\` (Windows). The run holds `run.started` (the script name as the title, the harness, the model, the process id, the `origin`), one task for the script, a `progress` of it every 5 minutes while the harness runs (so a long run is not taken for an abandoned one; `AGENT_SCRIPTS_PROGRESS_MS` shortens the interval for tests), `task.finished` and `run.finished`; never the prompt or the answer. With `--no-events` nothing is written.
+
+`origin` says where the run comes from: `repo` (`owner/repo` of the remote `origin`, else the absolute path of the repository; the same for all its worktrees), `branch`, `worktree` (its absolute path) and `host` (the host name). A value that does not exist is left out: a run outside a git working tree has no `repo`, `branch` and `worktree`, and one with a detached `HEAD` no `branch`. A user name, password or token in the URL of the remote is never written. The run files of all repositories are in one directory and hold the host name and absolute paths.
+
+Up to 0.3.0 the run files were in `<git-common-dir>/.agents/events/`. Nothing is written to, moved from or deleted in that directory any more.
 
 | Status      | `outcome`   | `reason`    |
 | ----------- | ----------- | ----------- |
@@ -191,9 +195,9 @@ A run that is refused before the script is read (an unknown or invalid script, a
 
 A [triggered run](#triggered-runs) that needs a decision ends with the reason `needs-decision`, one with a denied tool call with `tool-denied` and the tools in `text`. The tool entries it dropped are in `agent-scripts.droppedTools` of `task.finished` and `run.finished` (a very long list is cut).
 
-The environment variable `AGENT_EVENTS_DIR` (an absolute path) replaces the directory inside a git working tree; outside one nothing is written with it either. The runner deletes no old run files.
+The environment variable `AGENT_EVENTS_DIR` (an absolute path) replaces that directory. The runner deletes no old run files.
 
-The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`). A run file is only ever created anew: with an id that is not valid or has a file already, a relative `AGENT_EVENTS_DIR`, and after a failed write, the run goes on and a warning goes to stderr.
+The environment variable `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`); without it the run id is a UUIDv7. A run file is only ever created anew: with an id that is not valid or has a file already, a relative `AGENT_EVENTS_DIR`, and after a failed write, the run goes on and a warning goes to stderr.
 
 ### Harnesses
 

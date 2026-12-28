@@ -345,11 +345,29 @@ These limits keep an injected agent inside `{dir}`; they do not make what it wri
 
 ## Events
 
-A run inside a git working tree writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format, version 1, to `<git-common-dir>/.agents/events/<run>.jsonl`. The core schema is kept in [`schema/agent-events/`](../schema/agent-events/).
+A run writes one run in the [agent-events](https://github.com/GravionLabs/agent-events) format, version 1, as its `jsonl-file` binding says, to `<dir>/<run>.jsonl`. The core schema is kept in [`schema/agent-events/`](../schema/agent-events/).
 
-- The events are `run.started` (the script name as subject and title, the harness, the model, the process id), `task.started` and `task.finished` of one task `script`, and `run.finished`. They never hold the prompt or the answer. A harness or model id over 256 bytes is left out.
+`<dir>` is one directory per user, created when it is missing:
+
+| Platform        | `<dir>`                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------- |
+| Linux and macOS | `$XDG_STATE_HOME/agent-events/` when that is an absolute path, else `~/.local/state/agent-events/`   |
+| Windows         | `%LOCALAPPDATA%\agent-events\`                                                                       |
+
+`run.started` has `origin`. Each value is a string; one that does not exist, or is over 4096 bytes, is left out, never empty. A run outside a git working tree (also in a `.git` directory or a bare repository) is written too, with `host` only.
+
+| Field             | Value                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `origin.repo`     | `owner/repo`: the path of the URL of the remote `origin` without the leading `/` and the `.git` suffix. Without such a remote, or when its URL names no host (a local path, `file:`), the absolute path of the repository: the directory that holds `<git-common-dir>` when that is named `.git`, else `<git-common-dir>`. The same for all worktrees |
+| `origin.branch`   | the checked out branch; left out when `HEAD` is detached                                               |
+| `origin.worktree` | the absolute path of the worktree                                                                      |
+| `origin.host`     | the host name of the machine                                                                           |
+
+A user name, password or token in the URL of the remote is never written; a URL whose path could hold one (it has an `@`) counts as one that names no host.
+
+- The events are `run.started` (the script name as subject and title, the harness, the model, the process id, the `origin`), `task.started` and `task.finished` of one task `script`, and `run.finished`. They never hold the prompt or the answer. A harness or model id over 256 bytes is left out.
 - While the harness runs, a `progress` of the task `script` (`done` 0, `total` 1: the runner cannot tell how far the agent is) is written whenever the last event is 5 minutes old, so a reader does not take a long run for an abandoned one; none is written after the harness ended. `AGENT_SCRIPTS_PROGRESS_MS` shortens the interval, in milliseconds, for tests; a value that is not a positive number, or a longer one, leaves it at 5 minutes.
-- Nothing is written outside a git working tree, with `--no-events`, or for a run refused before the script is read (unknown or invalid script, another SHA-256). Other refusals are written.
+- Nothing is written with `--no-events`, or for a run refused before the script is read (unknown or invalid script, another SHA-256). Other refusals are written.
 
 | Status      | `outcome`   | `reason`    |
 | ----------- | ----------- | ----------- |
@@ -361,9 +379,10 @@ A run inside a git working tree writes one run in the [agent-events](https://git
 | `cancelled` | `cancelled` | `cancelled` |
 
 - A triggered run that needs a decision has the reason `needs-decision`, one with a denied tool call `tool-denied` and the tools in `text`. Dropped tools are in `agent-scripts.droppedTools` of `task.finished` and `run.finished`; a long list is cut.
-- `AGENT_EVENTS_DIR` (an absolute path) replaces the directory, still only inside a git working tree. `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`).
+- `AGENT_EVENTS_DIR` (an absolute path) replaces `<dir>`. `AGENT_EVENTS_RUN` sets the run id (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`); without it the id is a UUIDv7.
 - A run file is only created anew. With an invalid id, an existing file, a relative `AGENT_EVENTS_DIR` or a failed write the run goes on, unchanged, with a warning on standard error.
-- The runner deletes no old run files.
+- The runner deletes no old run files. It writes, moves and deletes nothing in `<git-common-dir>/.agents/events/`, where runs were written up to 0.3.0.
+- Without `git` on the `PATH` the run is written with `host` only as `origin`, with a warning on standard error.
 
 ## GitHub Agentic Workflows
 
