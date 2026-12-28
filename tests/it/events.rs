@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
 
 use agent_scripts::run::{Host, Request, Status};
 use serde_json::{Value, json};
@@ -562,4 +563,192 @@ fn without_git_the_run_is_written_and_warns() {
     let events = s.events();
     let origin = events[0]["origin"].as_object().unwrap();
     assert_eq!(origin.keys().collect::<Vec<_>>(), ["host"]);
+}
+
+/// The lines of a run of `repo` with the run id `id`, finished.
+fn finished_run(id: &str, repo: &str) -> String {
+    let start = json!({
+        "v": 1, "seq": 1, "ts": "2026-11-21T12:00:00.000Z", "run": id, "type": "run.started",
+        "tone": "info", "profiles": [], "host": {}, "origin": {"repo": repo, "host": "devbox"},
+    });
+    let end = json!({
+        "v": 1, "seq": 2, "ts": "2026-11-21T12:00:01.000Z", "run": id, "type": "run.finished",
+        "tone": "success", "outcome": "succeeded",
+    });
+    format!("{start}\n{end}\n")
+}
+
+/// Sets the modification time of `file` to `age` ago.
+fn aged(file: &Path, age: Duration) {
+    let file = fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(SystemTime::now() - age).unwrap();
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl Setup {
+    /// A repository with the remote `example/a`.
+    fn example() -> Setup {
+        let setup = Setup::repository();
+        setup.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/example/a.git",
+        ]);
+        setup
+    }
+
+    /// A finished run of `repo` in the directory of the user, `age` old.
+    fn old_run(&self, id: &str, repo: &str, age: Duration) -> PathBuf {
+        let file = self.write(&format!("{EVENTS}/{id}.jsonl"), &finished_run(id, repo));
+        aged(&file, age);
+        file
+    }
+}
+
+#[test]
+fn a_run_deletes_the_oldest_run_files_of_its_repository() {
+    let s = Setup::example();
+    let oldest = s.old_run("oldest", "example/a", 3 * DAY);
+    s.write(&format!("{EVENTS}/oldest.commands/c.json"), "{}");
+    let second = s.old_run("second", "example/a", 2 * DAY);
+    for n in 0..99 {
+        s.old_run(&format!("r{n}"), "example/a", DAY);
+    }
+    // older than all of them, and none of them a run file of this repository
+    let other = s.old_run("other", "example/b", 4 * DAY);
+    let kept = [
+        "not a run id.jsonl",
+        ".hidden.jsonl",
+        "kept.json",
+        "kept.jsonl.bak",
+    ]
+    .map(|name| {
+        let file = s.write(&format!("{EVENTS}/{name}"), &finished_run("x", "example/a"));
+        aged(&file, 4 * DAY);
+        file
+    });
+
+    let out = s.run(&s.script(""), &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    // 101 finished runs and this one: the two oldest go, with their commands
+    assert!(!oldest.exists());
+    assert!(!second.exists());
+    assert!(!oldest.with_extension("commands").exists());
+    assert!(other.exists());
+    for file in &kept {
+        assert!(file.exists(), "{}", file.display());
+    }
+    assert_eq!(s.files(EVENTS).len(), 99 + 1 + 1 + kept.len());
+}
+
+#[test]
+fn nothing_is_deleted_in_a_legacy_directory() {
+    let s = Setup::example();
+    let legacy = s.path("work/.git/.agents/events");
+    for n in 0..101 {
+        let id = format!("r{n}");
+        let file = s.write(
+            &format!("work/.git/.agents/events/{id}.jsonl"),
+            &finished_run(&id, "example/a"),
+        );
+        aged(&file, DAY);
+    }
+    let env = [("AGENT_EVENTS_DIR", legacy.to_str().unwrap())];
+    let out = s.run(&s.script(""), &[], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(s.files("work/.git/.agents/events").len(), 102);
+}
+
+/// The case `retention-per-repository` of agent-events, among enough younger runs that the limit
+/// reaches its old runs.
+#[test]
+fn only_files_the_case_of_agent_events_allows_are_deleted() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/agent-events/retention-per-repository");
+    let expected: Value =
+        serde_json::from_str(&fs::read_to_string(case.join("expected.json")).unwrap()).unwrap();
+    // the times of the case are all of November and December 2026, at 11:50 or 12:00
+    let age = |mtime: &str| {
+        let day = |time: &str| {
+            let month: u32 = time[5..7].parse().unwrap();
+            let day: u32 = time[8..10].parse().unwrap();
+            day + if month == 12 { 30 } else { 0 }
+        };
+        let minutes = |time: &str| {
+            let hour: u32 = time[11..13].parse().unwrap();
+            hour * 60 + time[14..16].parse::<u32>().unwrap()
+        };
+        let now = expected["now"].as_str().unwrap();
+        let minutes = (day(now) - day(mtime)) * 24 * 60 + minutes(now) - minutes(mtime);
+        Duration::from_secs(u64::from(minutes) * 60)
+    };
+    assert_eq!(expected["writer"]["repo"], "example/a");
+    let s = Setup::example();
+    let files = expected["files"].as_object().unwrap();
+    for (name, file) in files {
+        let text = fs::read_to_string(case.join(name)).unwrap();
+        let name = name.strip_prefix("shared/").unwrap();
+        let copy = s.write(&format!("{EVENTS}/{name}"), &text);
+        aged(&copy, age(file["mtime"].as_str().unwrap()));
+    }
+    // with this run and the three ended ones of the case, two are beyond the limit
+    for n in 0..98 {
+        s.old_run(&format!("r{n}"), "example/a", DAY);
+    }
+
+    let out = s.run(&s.script(""), &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let deleted: Vec<&String> = files
+        .keys()
+        .filter(|name| {
+            let name = name.strip_prefix("shared/").unwrap();
+            !s.path(EVENTS).join(name).exists()
+        })
+        .collect();
+    assert_eq!(
+        deleted,
+        [
+            "shared/a-abandoned-40-days.jsonl",
+            "shared/a-finished-31-days.jsonl"
+        ]
+    );
+    let allowed = expected["mayDelete"].as_array().unwrap();
+    for name in deleted {
+        assert!(allowed.contains(&json!(name)), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_delete_is_a_warning_and_the_run_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Setup::example();
+    let stuck = s.old_run("stuck", "example/a", 2 * DAY);
+    for n in 0..99 {
+        s.old_run(&format!("r{n}"), "example/a", DAY);
+    }
+    // nothing can be removed from a directory without write permission
+    let commands = stuck.with_extension("commands");
+    s.write(&format!("{EVENTS}/stuck.commands/c.json"), "{}");
+    fs::set_permissions(&commands, fs::Permissions::from_mode(0o500)).unwrap();
+    // root removes it all the same
+    let denied = fs::write(commands.join("probe"), "").is_err();
+    let out = s.run(&s.script(""), &[], &[("FAKE_STDOUT", "answer")]);
+    fs::set_permissions(&commands, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(out.stdout, b"answer");
+    if denied {
+        assert!(
+            stderr(&out).starts_with("warning: old run files were not deleted:"),
+            "{}",
+            stderr(&out)
+        );
+        assert!(stderr(&out).contains("stuck.commands"), "{}", stderr(&out));
+        assert!(stuck.exists());
+    }
 }

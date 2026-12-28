@@ -3,10 +3,13 @@
 //! `origin`, one task for the script, its progress while the harness runs and the end of both;
 //! `AGENT_EVENTS_DIR` names another directory. Nothing of the prompt or of the answer is written.
 //! A failure never reaches the run: it is kept as a warning.
+//!
+//! After the end of its run the writer deletes the old run files of its repository, as
+//! [`retention`](crate::retention) chooses them.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +18,7 @@ use uuid::Uuid;
 
 use crate::format::Script;
 use crate::origin::{self, Found};
+use crate::retention::{self, Origin, Run};
 use crate::run::{Blocked, Outcome, Status};
 use crate::{changes, process};
 
@@ -26,11 +30,16 @@ const MAX_ID: usize = 256;
 /// an end abandoned when its last event is an hour old.
 const PROGRESS: Duration = Duration::from_secs(5 * 60);
 
+/// The longest line of a run file, with its `\n`.
+const MAX_LINE: u64 = 16_385;
+
 /// The writer of one run file.
 pub(crate) struct Events {
     /// `None` after the first failure: no line follows a lost one, so `seq` has no gap.
     file: Option<File>,
     path: PathBuf,
+    /// The `origin` of the run, once its file is there.
+    origin: Option<Origin>,
     run: String,
     seq: u64,
     warning: Option<String>,
@@ -157,6 +166,122 @@ fn now() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+/// The `origin` of a `run.started`; `None` without one, or with a `repo` that is no name.
+fn read_origin(origin: Option<&Value>) -> Option<Origin> {
+    let origin = origin?.as_object()?;
+    let repo = match origin.get("repo") {
+        None => None,
+        Some(repo) => Some(repo.as_str().filter(|r| !r.is_empty())?.to_owned()),
+    };
+    let host = origin
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(Origin { repo, host })
+}
+
+/// The run of the file `path`, when its `run.started` can be read and it belongs to a writer of
+/// `repo`.
+fn read_run(path: &Path, id: &str, repo: Option<&str>, now: SystemTime) -> Option<Run> {
+    let file = File::open(path).ok()?;
+    // one `now` for all files, so their ages keep the order of their modification times
+    let age = now.duration_since(file.metadata().ok()?.modified().ok()?);
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    (&mut reader)
+        .take(MAX_LINE)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let start: Value = serde_json::from_slice(line.strip_suffix(b"\n")?).ok()?;
+    let origin = read_origin(start.get("origin"));
+    if start["type"] != "run.started" || !retention::is_of(origin.as_ref(), repo) {
+        return None;
+    }
+    let pid = start["host"]["jsonl-file.pid"]
+        .as_str()
+        .and_then(|pid| pid.parse().ok());
+    let mut finished = false;
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).ok()?;
+        // a line without its `\n` is not written yet
+        let Some(event) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        if serde_json::from_slice::<Value>(event).is_ok_and(|e| e["type"] == "run.finished") {
+            finished = true;
+            break;
+        }
+    }
+    Some(Run {
+        id: id.to_owned(),
+        origin,
+        finished,
+        pid,
+        // a time ahead of the clock is a change just now
+        age: age.unwrap_or_default(),
+    })
+}
+
+/// Deletes `<id>.commands/` and then `<id>.jsonl` of `dir`, so a failure leaves no commands without
+/// their run. What another writer has deleted in the meantime is no failure.
+fn delete(dir: &Path, id: &str) -> Result<(), String> {
+    let gone = |result: io::Result<()>, path: &Path| match result {
+        // the error of a delete that another writer was faster with is not always `NotFound`
+        Err(e) if !matches!(fs::symlink_metadata(path), Err(m) if m.kind() == io::ErrorKind::NotFound) => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    let commands = dir.join(format!("{id}.commands"));
+    // a file or a link of that name is not the commands of the run
+    if fs::symlink_metadata(&commands).is_ok_and(|m| m.is_dir()) {
+        gone(fs::remove_dir_all(&commands), &commands)?;
+    }
+    let file = dir.join(format!("{id}.jsonl"));
+    gone(fs::remove_file(&file), &file)
+}
+
+/// Deletes the run files of `dir` that a writer with `origin` has beyond the limit; returns a
+/// warning for what could not be done.
+fn prune(dir: &Path, origin: &Origin) -> Option<String> {
+    let failed = |e: String| Some(format!("old run files were not deleted: {e}"));
+    let entries = dir
+        .canonicalize()
+        .and_then(|real| Ok((real, fs::read_dir(dir)?)));
+    let (real, entries) = match entries {
+        Ok(entries) => entries,
+        Err(e) => return failed(format!("{}: {e}", dir.display())),
+    };
+    // nothing is deleted in the legacy directory of a repository, also when it was given
+    if real.ends_with(Path::new(".agents").join("events")) {
+        return None;
+    }
+    let repo = origin.repo.as_deref();
+    let now = SystemTime::now();
+    let runs: Vec<Run> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_suffix(".jsonl")?;
+            is_run_id(id)
+                .then(|| read_run(&entry.path(), id, repo, now))
+                .flatten()
+        })
+        .collect();
+    let old = retention::beyond_limit(&runs, repo, origin.host.as_deref(), process::alive);
+    let errors: Vec<String> = old
+        .iter()
+        .filter_map(|run| delete(dir, &run.id).err())
+        .collect();
+    let first = errors.first()?;
+    match errors.len() {
+        1 => failed(first.clone()),
+        count => failed(format!("{first} (and {} more)", count - 1)),
+    }
+}
+
 /// A run id no other run has, on this or another host: a UUIDv7.
 fn new_run_id() -> String {
     Uuid::now_v7().to_string()
@@ -206,6 +331,7 @@ impl Events {
         let mut events = Events {
             file,
             path,
+            origin: None,
             run,
             seq: 0,
             warning,
@@ -227,6 +353,11 @@ impl Events {
                 agent.insert(key.into(), json!(value));
             }
         }
+        let origin = origin_of(dir, search);
+        if events.file.is_some() {
+            // the rules of retention take the origin as it is written
+            events.origin = read_origin(Some(&Value::Object(origin.clone())));
+        }
         events.write(
             "run.started",
             "info",
@@ -235,7 +366,7 @@ impl Events {
                 "host": { "jsonl-file.pid": std::process::id().to_string() },
                 "agent": agent,
                 "subject": subject,
-                "origin": origin_of(dir, search),
+                "origin": origin,
             }),
         );
         events.write(
@@ -258,8 +389,8 @@ impl Events {
         }
     }
 
-    /// Writes the end of the task and of the run; returns the warning of the run's events. The
-    /// tools a triggered run dropped are named on both ends.
+    /// Writes the end of the task and of the run, then deletes old run files; returns the warning
+    /// of the run's events. The tools a triggered run dropped are named on both ends.
     pub(crate) fn finish(mut self, ended: &Outcome) -> Option<String> {
         let status = ended.record.status;
         let (outcome, reason, tone) = match status {
@@ -296,7 +427,13 @@ impl Events {
         task["task"] = json!(TASK);
         self.write("task.finished", tone, task);
         self.write("run.finished", tone, end);
-        self.warning
+        let pruned = self
+            .origin
+            .as_ref()
+            .zip(self.path.parent())
+            .and_then(|(origin, dir)| prune(dir, origin));
+        let warnings: Vec<String> = self.warning.into_iter().chain(pruned).collect();
+        (!warnings.is_empty()).then(|| warnings.join("; "))
     }
 
     /// Appends one event as one line in a single write.
@@ -414,6 +551,7 @@ mod tests {
             // a file that is open for reading only
             file: Some(File::open(&path).unwrap()),
             path: path.clone(),
+            origin: None,
             run: "r".into(),
             seq: 0,
             warning: None,
@@ -430,5 +568,60 @@ mod tests {
         let warning = events.finish(&ended).expect("a warning");
         assert!(warning.contains("r.jsonl"), "{warning}");
         assert_eq!(fs::read_to_string(path).unwrap(), "");
+    }
+
+    #[test]
+    fn what_is_read_of_a_run_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("r.jsonl");
+        let start = r#"{"type":"run.started","host":{"jsonl-file.pid":"7"},"origin":{"repo":"o/r","host":"box"}}"#;
+        let end = r#"{"type":"run.finished"}"#;
+        let read = |text: String| {
+            fs::write(&path, text).unwrap();
+            read_run(&path, "r", Some("o/r"), SystemTime::now())
+        };
+        let run = read(format!("{start}\nnot JSON\n{end}\n")).expect("a run");
+        assert_eq!((run.finished, run.pid), (true, Some(7)));
+        assert_eq!(run.origin.unwrap().host.as_deref(), Some("box"));
+        // an end without its line feed is not written yet
+        assert!(!read(format!("{start}\n{end}")).unwrap().finished);
+        // no `run.started` that can be read, or one that names no repository of this writer
+        for text in [
+            String::new(),
+            start.to_owned(),
+            format!("not JSON\n{start}\n"),
+            format!("{end}\n{start}\n"),
+            format!("{}\n", start.replace("o/r", "o/other")),
+            format!("{}\n", start.replace(r#""o/r""#, "1")),
+        ] {
+            assert!(read(text.clone()).is_none(), "{text:?}");
+        }
+        // a `repo` that is no name does not make a run one without a repository
+        fs::write(&path, format!("{}\n", start.replace(r#""o/r""#, "null"))).unwrap();
+        assert!(read_run(&path, "r", None, SystemTime::now()).is_none());
+    }
+
+    #[test]
+    fn two_writers_that_delete_at_once_both_succeed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for n in 0..200 {
+            let start = r#"{"type":"run.started","origin":{"repo":"o/r"}}"#;
+            let text = format!("{start}\n{{\"type\":\"run.finished\"}}\n");
+            fs::write(dir.path().join(format!("r{n}.jsonl")), text).unwrap();
+            fs::create_dir(dir.path().join(format!("r{n}.commands"))).unwrap();
+        }
+        let origin = Origin {
+            repo: Some("o/r".into()),
+            host: None,
+        };
+        let warnings = std::thread::scope(|scope| {
+            let writers = [(); 2].map(|()| scope.spawn(|| prune(dir.path(), &origin)));
+            writers.map(|writer| writer.join().unwrap())
+        });
+        assert_eq!(warnings, [None, None]);
+        // what one has deleted before the other is no failure
+        assert_eq!(delete(dir.path(), "gone"), Ok(()));
+        // 100 runs with their commands: neither writer deleted more than the limit asks for
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 200);
     }
 }

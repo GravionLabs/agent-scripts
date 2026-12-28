@@ -1,0 +1,5 @@
+retention-per-repository/ is a copy of fixtures/directory/retention-per-repository/ of
+GravionLabs/agent-events (MIT), commit d90ee1fa986338e59513dd02b521fab936822101.
+https://github.com/GravionLabs/agent-events/tree/d90ee1fa986338e59513dd02b521fab936822101/fixtures/directory
+
+Do not edit it here. To update, copy the files of a newer commit and change this note.

@@ -25,6 +25,7 @@ mod file_id;
 mod origin;
 mod output;
 mod process;
+mod retention;
 
 /// The version of the crate, as written in `Cargo.toml` (the release pipeline sets it).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
