@@ -63,6 +63,13 @@ fn named(url: &str) -> Option<String> {
         if scheme.eq_ignore_ascii_case("file") || scheme.contains(':') {
             return None;
         }
+        // an `@` after the first `/` may end a password that holds a `/`, also behind a `?` or `#`
+        if rest
+            .split_once('/')
+            .is_some_and(|(_, tail)| tail.contains('@'))
+        {
+            return None;
+        }
         let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let (authority, path) = rest.split_once('/')?;
         let host = authority.rsplit('@').next().unwrap_or_default();
@@ -158,6 +165,8 @@ mod tests {
             "https://user:pa/secret@github.com/o/r",
             "https://user:pa#secret@github.com/o/r",
             "https://user:pa?secret@github.com/o/r",
+            "https://user:pa/sec#ret@github.com/o/r",
+            "https://user:pa/sec?ret@github.com/o/r",
             "user:secret@github.com:o/r",
         ] {
             assert_eq!(repo(Some(url)), "/home/u/code/tool", "{url}");
