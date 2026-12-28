@@ -4,7 +4,7 @@ Agent scripts: saved agent calls as Markdown with frontmatter, and the runner th
 
 An agent script is a prompt with a harness, a model, the tools the agent may use, inputs and an output target, kept as one Markdown file. The runner validates it and runs it headless through the harness CLI (`claude`, `copilot`), from a terminal, a script, cron or CI, or embedded in an application through the library.
 
-This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It creates, validates, lists, shows and runs scripts (`new`, `validate`, `list`, `show`, `run`).
+This repository holds the library crate `agent-scripts` and the binary `agent-scripts`. It creates, validates, lists, shows and runs scripts (`new`, `validate`, `list`, `show`, `run`), and prints [shell completions](#shell-completions-and-man-page) (`completions`).
 
 The sections below are an overview. The details are in the specification, [`docs/spec.md`](docs/spec.md). To run scripts from cron, a systemd timer or CI, see [`docs/unattended.md`](docs/unattended.md).
 
@@ -231,6 +231,53 @@ Or build it from source with the toolchain of `rust-toolchain.toml`:
 ```sh
 cargo build --release
 ./target/release/agent-scripts --version
+```
+
+### Shell completions and man page
+
+The release archives hold, beside the binary, a completion script per shell and the man page `agent-scripts.1`; `agent-scripts completions <bash|zsh|fish|powershell|elvish>` prints the same scripts. Run these in the unpacked archive.
+
+Bash (needs the `bash-completion` package):
+
+```sh
+mkdir -p ~/.local/share/bash-completion/completions
+cp agent-scripts.bash ~/.local/share/bash-completion/completions/agent-scripts
+```
+
+Zsh, into a directory of your own on the `fpath`:
+
+```sh
+mkdir -p ~/.zfunc
+cp _agent-scripts ~/.zfunc/
+```
+
+and in `~/.zshrc` (keep a `compinit` call you already have, after the `fpath` line):
+
+```sh
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+```
+
+Fish:
+
+```sh
+mkdir -p ~/.config/fish/completions
+cp agent-scripts.fish ~/.config/fish/completions/
+```
+
+PowerShell, loaded by your profile:
+
+```powershell
+New-Item -ItemType Directory -Force (Split-Path $PROFILE)
+Copy-Item _agent-scripts.ps1 (Split-Path $PROFILE)
+Add-Content $PROFILE '. "$PSScriptRoot/_agent-scripts.ps1"'
+```
+
+The man page, on Linux and macOS:
+
+```sh
+mkdir -p ~/.local/share/man/man1
+cp agent-scripts.1 ~/.local/share/man/man1/
 ```
 
 ## Development

@@ -382,3 +382,17 @@ fn new_follows_no_link_out_of_its_place() {
     }
     assert_eq!(names(outside.path()), ["kept"]);
 }
+
+#[test]
+fn completions_prints_the_script_of_a_shell() {
+    let out = run(&["completions", "bash"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("complete -F _agent__scripts"));
+}
+
+#[test]
+fn completions_of_an_unknown_shell_is_a_usage_error() {
+    let out = run(&["completions", "tcsh"]);
+    assert_eq!(out.status.code(), Some(2), "exit status {:?}", out.status);
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+}
