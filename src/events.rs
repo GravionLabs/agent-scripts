@@ -1,21 +1,22 @@
 //! The agent-events run of a script run (GravionLabs/agent-events: `SPEC.md` and the `jsonl-file`
-//! binding): `<git-common-dir>/.agents/events/<run>.jsonl` with the start of the run, one task for
-//! the script, its progress while the harness runs and the end of both; `AGENT_EVENTS_DIR` names
-//! another directory. Outside a git working tree there is none. Nothing of the prompt or of the
-//! answer is written. A failure never reaches the run: it is kept as a warning.
+//! binding): `<dir>/<run>.jsonl` in the one directory of the user, with the start of the run and its
+//! `origin`, one task for the script, its progress while the harness runs and the end of both;
+//! `AGENT_EVENTS_DIR` names another directory. Nothing of the prompt or of the answer is written.
+//! A failure never reaches the run: it is kept as a warning.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
-use crate::changes;
 use crate::format::Script;
+use crate::origin::{self, Found};
 use crate::run::{Blocked, Outcome, Status};
+use crate::{changes, process};
 
 /// The id of the one task of a run.
 const TASK: &str = "script";
@@ -49,31 +50,73 @@ fn interval(given: Option<&OsStr>) -> Duration {
         .map_or(PROGRESS, |ms| PROGRESS.min(Duration::from_millis(ms)))
 }
 
-/// The directory of the run files of a run in `dir`; `None` outside a git working tree. It is
-/// `given` (it must be absolute), else `<git-common-dir>/.agents/events`.
+/// The directory of the run files: `given` (it must be absolute), else the one directory of the user
+/// of the binding, from the variables `var` and the home directory `home`. A variable that is empty
+/// or relative is ignored.
 fn directory(
-    dir: &Path,
-    search: Option<&OsStr>,
+    windows: bool,
     given: Option<&Path>,
-) -> Option<Result<PathBuf, String>> {
-    let out = changes::git(
+    var: impl Fn(&str) -> Option<OsString>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    if let Some(given) = given {
+        return if given.is_absolute() {
+            Ok(given.to_owned())
+        } else {
+            Err(format!(
+                "AGENT_EVENTS_DIR: {} is not an absolute path",
+                given.display()
+            ))
+        };
+    }
+    let absolute = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = if windows {
+        absolute("LOCALAPPDATA")
+    } else {
+        absolute("XDG_STATE_HOME").or_else(|| {
+            home.filter(|h| h.is_absolute())
+                .map(|h| h.join(".local").join("state"))
+        })
+    };
+    base.map(|base| base.join("agent-events"))
+        .ok_or_else(|| "there is no directory of the user for the run files".to_owned())
+}
+
+/// The one line git answered; `None` for a failure or no answer.
+fn answer(dir: &Path, search: Option<&OsStr>, args: &[&str]) -> Option<String> {
+    let out = changes::git(dir, search, args)?;
+    let line = String::from_utf8_lossy(&out);
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// The `origin` of a run in `dir`. Outside a git working tree it has the host only.
+fn origin_of(dir: &Path, search: Option<&OsStr>) -> Map<String, Value> {
+    let host = gethostname::gethostname();
+    let host = host.to_string_lossy();
+    let common = answer(
         dir,
         search,
-        &["rev-parse", "--is-inside-work-tree", "--git-common-dir"],
-    )?;
-    let common = out.strip_prefix(b"true\n")?;
-    let common = common.strip_suffix(b"\n").unwrap_or(common);
-    Some(match given {
-        Some(given) if given.is_absolute() => Ok(given.to_owned()),
-        Some(given) => Err(format!(
-            "AGENT_EVENTS_DIR: {} is not an absolute path",
-            given.display()
-        )),
-        // git gives it relative to `dir`, or absolute
-        None => Ok(dir
-            .join(changes::path_of(common))
-            .join(".agents")
-            .join("events")),
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+    );
+    let common = common.as_deref().and_then(|out| out.strip_prefix("true\n"));
+    let in_tree = |args: &[&str]| common.and_then(|_| answer(dir, search, args));
+    let remote = in_tree(&["remote", "get-url", "origin"]);
+    let branch = in_tree(&["symbolic-ref", "--quiet", "HEAD"]);
+    let worktree = in_tree(&["rev-parse", "--show-toplevel"]);
+    origin::origin(&Found {
+        remote: remote.as_deref(),
+        common_dir: common,
+        branch: branch
+            .as_deref()
+            .and_then(|head| head.strip_prefix("refs/heads/")),
+        worktree: worktree.as_deref(),
+        host: Some(&host),
     })
 }
 
@@ -114,31 +157,28 @@ fn now() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
-/// A run id no other run has: the time, the script, the process and a count within it.
-fn new_run_id(name: &str) -> String {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let time: String = timestamp(now())
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    // at most 19 + 64 + 10 + 20 and the dashes
-    format!("{time}-{name}-{}-{count}", std::process::id())
+/// A run id no other run has, on this or another host: a UUIDv7.
+fn new_run_id() -> String {
+    Uuid::now_v7().to_string()
 }
 
 impl Events {
     /// Creates the file of a run of `script` in `dir` and writes the start of the run and of its
-    /// task. `id` and `given` are the run id and the directory the caller wants. `None` outside a
-    /// git working tree.
+    /// task. `id` and `given` are the run id and the directory the caller wants.
     pub(crate) fn start(
         dir: &Path,
         search: Option<&OsStr>,
         given: Option<&Path>,
         id: Option<&str>,
         script: &Script,
-    ) -> Option<Events> {
-        let events = directory(dir, search, given)?;
-        let run = id.map_or_else(|| new_run_id(&script.name), str::to_owned);
+    ) -> Events {
+        let events = directory(
+            cfg!(windows),
+            given,
+            |name| std::env::var_os(name),
+            std::env::home_dir(),
+        );
+        let run = id.map_or_else(new_run_id, str::to_owned);
         let opened = events.and_then(|events| {
             if !is_run_id(&run) {
                 return Err(format!("{run:?} is not a run id"));
@@ -158,6 +198,11 @@ impl Events {
                 Some(format!("no events are written: {e}")),
             ),
         };
+        // without git the run is written, with less of its origin
+        let warning = warning.or_else(|| {
+            let e = process::resolve("git", search).err()?;
+            Some(format!("the events do not name the repository: {e}"))
+        });
         let mut events = Events {
             file,
             path,
@@ -172,7 +217,7 @@ impl Events {
             "id": script.name,
             "title": script.name,
         });
-        let mut agent = serde_json::Map::new();
+        let mut agent = Map::new();
         let ids = [
             ("harness", Some(&script.harness)),
             ("model", script.model.as_ref()),
@@ -190,6 +235,7 @@ impl Events {
                 "host": { "jsonl-file.pid": std::process::id().to_string() },
                 "agent": agent,
                 "subject": subject,
+                "origin": origin_of(dir, search),
             }),
         );
         events.write(
@@ -197,7 +243,7 @@ impl Events {
             "info",
             json!({ "task": TASK, "subject": subject }),
         );
-        Some(events)
+        events
     }
 
     /// Writes the progress of the task when the last line is as old as the interval. It is called
@@ -294,11 +340,58 @@ mod tests {
 
     #[test]
     fn run_ids() {
-        let longest = new_run_id(&"a".repeat(crate::format::MAX_NAME_LEN));
-        assert!(is_run_id(&longest), "{longest}");
-        assert_ne!(new_run_id("a"), new_run_id("a"));
+        let id = new_run_id();
+        assert!(is_run_id(&id), "{id}");
+        assert_eq!(Uuid::parse_str(&id).unwrap().get_version_num(), 7);
+        assert_ne!(new_run_id(), new_run_id());
         for id in ["", ".a", "-a", "a/b", "a\\b", "a b", &"a".repeat(129)] {
             assert!(!is_run_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_directory_of_the_run_files() {
+        let base = std::env::temp_dir();
+        let (state, local, home) = (base.join("state"), base.join("local"), base.join("home"));
+        let in_home = home.join(".local").join("state").join("agent-events");
+        let dir = |windows, value: Option<&OsStr>, home: Option<&Path>| {
+            let var = |name: &str| {
+                assert_eq!(
+                    name,
+                    ["XDG_STATE_HOME", "LOCALAPPDATA"][usize::from(windows)]
+                );
+                value.map(OsStr::to_owned)
+            };
+            directory(windows, None, var, home.map(Path::to_owned))
+        };
+        // Linux and macOS
+        assert_eq!(
+            dir(false, Some(state.as_os_str()), Some(&home)),
+            Ok(state.join("agent-events"))
+        );
+        for ignored in [Some("relative"), Some(""), None] {
+            let ignored = ignored.map(OsStr::new);
+            assert_eq!(dir(false, ignored, Some(&home)), Ok(in_home.clone()));
+            for no_home in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+                assert!(dir(false, ignored, no_home).is_err());
+            }
+            // Windows has no fallback in the home
+            assert!(dir(true, ignored, Some(&home)).is_err());
+        }
+        assert_eq!(
+            dir(true, Some(local.as_os_str()), None),
+            Ok(local.join("agent-events"))
+        );
+    }
+
+    #[test]
+    fn a_given_directory_replaces_that_of_the_user() {
+        let given = std::env::temp_dir().join("given");
+        for windows in [false, true] {
+            let dir = |path: &Path| directory(windows, Some(path), |_| None, None);
+            assert_eq!(dir(&given), Ok(given.clone()));
+            let error = dir(Path::new("relative")).unwrap_err();
+            assert!(error.contains("not an absolute path"), "{error}");
         }
     }
 

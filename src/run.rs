@@ -179,10 +179,10 @@ pub struct Host {
     /// The host applies the target `replace` itself, with the text of the record. Without it such a
     /// script is refused.
     pub replace: bool,
-    /// Write an agent-events run for a run inside a git working tree.
+    /// Write an agent-events run.
     pub events: bool,
-    /// The directory of the run files, an absolute path; without one
-    /// `<git-common-dir>/.agents/events`.
+    /// The directory of the run files, an absolute path; without one the directory of the user of the
+    /// agent-events `jsonl-file` binding, such as `~/.local/state/agent-events`.
     pub events_dir: Option<PathBuf>,
     /// The id of that run; without one the runner makes one.
     pub events_run: Option<String>,
@@ -373,18 +373,15 @@ fn run_with(
         // the time somebody takes to answer is not part of the run
         started = Instant::now();
     }
-    let mut events = host
-        .events
-        .then(|| {
-            Events::start(
-                &request.dir,
-                request.path.as_deref(),
-                host.events_dir.as_deref(),
-                host.events_run.as_deref(),
-                &script,
-            )
-        })
-        .flatten();
+    let mut events = host.events.then(|| {
+        Events::start(
+            &request.dir,
+            request.path.as_deref(),
+            host.events_dir.as_deref(),
+            host.events_run.as_deref(),
+            &script,
+        )
+    });
     let mut progress = || {
         if let Some(events) = &mut events {
             events.tick();

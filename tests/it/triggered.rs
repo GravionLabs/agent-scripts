@@ -459,7 +459,12 @@ fn the_events_name_the_dropped_tools_and_why_the_run_is_an_error() {
     ] {
         let env = [("FAKE_STDOUT", stdout), ("AGENT_EVENTS_RUN", id)];
         s.triggered(&script, &[], &env);
-        let file = s.path(&format!("work/.git/.agents/events/{id}.jsonl"));
+        let state = if cfg!(windows) {
+            "home"
+        } else {
+            "home/.local/state"
+        };
+        let file = s.path(&format!("{state}/agent-events/{id}.jsonl"));
         let events: Vec<Value> = fs::read_to_string(file)
             .unwrap()
             .lines()

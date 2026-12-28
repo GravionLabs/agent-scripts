@@ -13,7 +13,14 @@ use tempfile::TempDir;
 use crate::common::isolate;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
-const EVENTS: &str = "work/.git/.agents/events";
+/// The directory of the user in the home of the test.
+const EVENTS: &str = if cfg!(windows) {
+    "home/agent-events"
+} else {
+    "home/.local/state/agent-events"
+};
+/// The legacy directory, which nothing is written to.
+const LEGACY: &str = "work/.git/.agents";
 
 struct Setup {
     root: TempDir,
@@ -59,6 +66,13 @@ impl Setup {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
         path
+    }
+
+    /// The `origin` of the only run file, and the file is removed for the next run.
+    fn take_origin(&self) -> Value {
+        let origin = self.events()[0]["origin"].clone();
+        fs::remove_file(&self.files(EVENTS)[0]).unwrap();
+        origin
     }
 
     fn git(&self, args: &[&str]) {
@@ -210,6 +224,7 @@ fn a_run_in_a_repository_writes_one_run() {
     assert_eq!(events[1]["task"], events[2]["task"]);
     let text = fs::read_to_string(&s.files(EVENTS)[0]).unwrap();
     assert!(!text.contains("secret"), "{text}");
+    assert!(!s.path(LEGACY).exists());
 
     // a second run has a file of its own and leaves the first as it is
     let first = s.files(EVENTS)[0].clone();
@@ -286,6 +301,7 @@ fn a_cancelled_run_of_a_host() {
         config_file: Some(s.path("config/config.json")),
         state_dir: Some(s.path("state")),
         events: true,
+        events_dir: Some(s.path(EVENTS)),
         events_run: Some("host.run_1".into()),
         ..Host::default()
     };
@@ -327,7 +343,7 @@ fn the_run_id_of_the_environment() {
     assert_eq!(out.status.code(), Some(0));
     assert!(stderr(&out).contains("not a run id"), "{}", stderr(&out));
     assert_eq!(s.files(EVENTS).len(), 1);
-    assert!(!s.path("work/.git/.agents/out.jsonl").exists());
+    assert!(!s.path(EVENTS).with_file_name("out.jsonl").exists());
 
     // an empty one is not set
     assert_eq!(
@@ -350,7 +366,7 @@ fn the_directory_of_the_environment() {
     let files = s.files("elsewhere");
     assert_eq!(files.len(), 1, "{files:?}");
     ended(&checked(&files[0]), "succeeded", "done", "success");
-    assert!(!s.path("work/.git/.agents").exists());
+    assert!(!s.path(EVENTS).exists());
 
     // a relative one would lie in the repository
     let out = s.run(&script, &[], &[("AGENT_EVENTS_DIR", "relative")]);
@@ -361,7 +377,7 @@ fn the_directory_of_the_environment() {
         stderr(&out)
     );
     assert!(!s.path("work/relative").exists());
-    assert!(!s.path("work/.git/.agents").exists());
+    assert!(!s.path(EVENTS).exists());
 
     // an empty one is not set
     assert_eq!(
@@ -371,59 +387,132 @@ fn the_directory_of_the_environment() {
         Some(0)
     );
     ended(&s.events(), "succeeded", "done", "success");
+}
 
-    // outside a working tree it changes nothing
+#[cfg(unix)]
+#[test]
+fn without_a_state_home_the_run_is_below_the_home() {
     let s = Setup::new();
-    let dir = s.path("elsewhere");
-    let env = [("AGENT_EVENTS_DIR", dir.to_str().unwrap())];
-    assert_eq!(s.run(&s.script(""), &[], &env).status.code(), Some(0));
-    assert!(!dir.exists());
+    let script = s.script("");
+    for value in ["", "relative"] {
+        let out = s.run(&script, &[], &[("XDG_STATE_HOME", value)]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stderr(&out), "");
+        s.take_origin();
+    }
+    assert!(!s.path("work/relative").exists());
+}
+
+/// The path as git writes it, resolved as git resolves it.
+fn absolute(s: &Setup, path: &str) -> String {
+    let path = s.path(path).canonicalize().unwrap();
+    let path = path.to_str().unwrap();
+    path.strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('\\', "/")
 }
 
 #[test]
-fn a_worktree_writes_to_the_common_directory() {
+fn the_origin_of_a_repository_and_its_linked_worktree() {
     let s = Setup::repository();
+    s.git(&["symbolic-ref", "HEAD", "refs/heads/topic/one"]);
     s.git(&["commit", "--quiet", "--allow-empty", "-m", "start"]);
-    s.git(&["worktree", "add", "--quiet", "--detach", "../linked"]);
-    fs::create_dir(s.path("linked/sub")).unwrap();
     let script = s.script("");
-    for dir in ["linked/sub", "work"] {
+    let run = |dir: &str| {
         let dir = s.path(dir);
         let out = s.run(&script, &["--dir", dir.to_str().unwrap()], &[]);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    }
-    let files = s.files(EVENTS);
-    assert_eq!(files.len(), 2, "{files:?}");
-    files
-        .iter()
-        .for_each(|f| ended(&checked(f), "succeeded", "done", "success"));
+        assert_eq!(stderr(&out), "");
+        s.take_origin()
+    };
+
+    // without a remote the repository is its directory
+    let origin = run("work");
+    let host = origin["host"].as_str().expect("a host name").to_owned();
+    assert!(!host.is_empty());
+    assert_eq!(
+        origin,
+        json!({
+            "repo": absolute(&s, "work"),
+            "branch": "topic/one",
+            "worktree": absolute(&s, "work"),
+            "host": host,
+        })
+    );
+
+    s.git(&["worktree", "add", "--quiet", "--detach", "../linked"]);
+    fs::create_dir(s.path("linked/sub")).unwrap();
+    assert_eq!(
+        run("linked/sub"),
+        json!({
+            "repo": absolute(&s, "work"),
+            "worktree": absolute(&s, "linked"),
+            "host": host,
+        })
+    );
+
+    let url = "https://someone:the-token@example.invalid/o/r.git";
+    s.git(&["remote", "add", "origin", url]);
+    let out = s.run(&script, &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = fs::read_to_string(&s.files(EVENTS)[0]).unwrap();
+    assert!(
+        !text.contains("someone") && !text.contains("the-token"),
+        "{text}"
+    );
+    assert_eq!(s.take_origin()["repo"], "o/r");
+    assert_eq!(run("linked")["repo"], "o/r");
+    assert!(!s.path(LEGACY).exists());
 }
 
 #[test]
-fn nothing_is_written_with_no_events_or_outside_a_working_tree() {
-    let s = Setup::repository();
-    let script = s.script("");
-    let out = s.run(&script, &["--no-events"], &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(!s.path("work/.git/.agents").exists());
-    // the git directory itself is no working tree
-    let git_dir = s.path("work/.git");
-    let out = s.run(&script, &["--dir", git_dir.to_str().unwrap()], &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(!s.path("work/.git/.agents").exists());
+fn a_run_outside_a_working_tree_names_the_host_only() {
+    let outside = Setup::new();
+    let repository = Setup::repository();
+    for (s, dir) in [(&outside, "work"), (&repository, "work/.git")] {
+        let dir = s.path(dir);
+        let out = s.run(
+            &s.script(""),
+            &["--dir", dir.to_str().unwrap()],
+            &[("AGENT_EVENTS_RUN", "r")],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stderr(&out), "");
+        let origin = s.take_origin();
+        let keys: Vec<&String> = origin.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["host"]);
+    }
+    assert_eq!(fs::read_dir(outside.path("work")).unwrap().count(), 0);
+    assert!(!repository.path(LEGACY).exists());
+}
 
-    let s = Setup::new();
-    let out = s.run(&s.script(""), &[], &[("AGENT_EVENTS_RUN", "r")]);
+#[test]
+fn the_legacy_directory_is_left_as_it_is() {
+    let s = Setup::repository();
+    let old = s.write("work/.git/.agents/events/old.jsonl", "old\n");
+    let env = [("AGENT_EVENTS_RUN", "old")];
+    let out = s.run(&s.script(""), &[], &env);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stderr(&out), "");
-    assert_eq!(fs::read_dir(s.path("work")).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(old).unwrap(), "old\n");
+    assert_eq!(s.files("work/.git/.agents/events").len(), 1);
+    assert_eq!(s.events()[0]["run"], "old");
+}
+
+#[test]
+fn nothing_is_written_with_no_events() {
+    let s = Setup::repository();
+    let out = s.run(&s.script(""), &["--no-events"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!s.path(EVENTS).exists());
+    assert!(!s.path(LEGACY).exists());
 }
 
 #[test]
 fn a_failed_write_is_a_warning_and_the_run_goes_on() {
     let s = Setup::repository();
     // a file where the directory belongs
-    s.write("work/.git/.agents", "");
+    s.write(EVENTS, "");
     let out = s.run(&s.script(""), &[], &[("FAKE_STDOUT", "answer")]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(out.stdout, b"answer");
@@ -447,4 +536,30 @@ fn the_schema_check_rejects_a_wrong_line() {
         bad[key] = json!(value);
         assert!(!schema.is_valid(&bad), "{key}");
     }
+}
+
+#[test]
+fn without_git_the_run_is_written_and_warns() {
+    let s = Setup::repository();
+    fs::create_dir(s.path("empty")).unwrap();
+    let host = Host {
+        config_file: Some(s.path("config/config.json")),
+        state_dir: Some(s.path("state")),
+        events: true,
+        events_dir: Some(s.path(EVENTS)),
+        ..Host::default()
+    };
+    let request = Request {
+        script: s.script("").to_str().unwrap().into(),
+        dir: s.path("work"),
+        path: Some(s.path("empty").into()),
+        ..Request::default()
+    };
+    let outcome = agent_scripts::run::run(&request, &host, &AtomicBool::new(true));
+    assert_eq!(outcome.record.status, Status::Cancelled);
+    let warning = outcome.events_warning.expect("a warning");
+    assert!(warning.contains("git was not found"), "{warning}");
+    let events = s.events();
+    let origin = events[0]["origin"].as_object().unwrap();
+    assert_eq!(origin.keys().collect::<Vec<_>>(), ["host"]);
 }
