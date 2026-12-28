@@ -1,0 +1,225 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH agent-scripts 1  agent-scripts 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+agent\-scripts \- Agent scripts: saved agent calls as Markdown with frontmatter, and the runner shared by poimen and Nixe
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBagent\-scripts\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Agent scripts: saved agent calls as Markdown with frontmatter, and the runner shared by poimen and Nixe
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH "COMMAND RUN"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts run\fR [\fB\-\-dir\fR] [\fB\-\-input\fR] [\fB\-\-file\fR] [\fB\-\-selection\fR] [\fB\-\-selection\-file\fR] [\fB\-\-no\-input\fR] [\fB\-\-json\fR] [\fB\-\-no\-events\fR] [\fB\-\-expect\-sha256\fR] [\fB\-\-triggered\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISCRIPT\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+Run a script with its harness in print mode.
+.PP
+When stdin and stderr are terminals, a missing required input is asked for.
+.PP
+Exit codes: 0 ok, 2 usage error, 3 the harness could not be started, 4 error, 5 timeout, 6 refused, 130 and 143 cancelled by SIGINT and SIGTERM.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-\-dir\fR \fI<DIR>\fR
+The working directory of the run [default: the current directory]
+.TP
+\fB\-\-input\fR \fI<K=V>\fR
+A value of a declared input; may be given more than once
+.TP
+\fB\-\-file\fR \fI<FILE>\fR
+The value of {file}
+.TP
+\fB\-\-selection\fR \fI<SELECTION>\fR
+The value of {selection}
+.TP
+\fB\-\-selection\-file\fR \fI<SELECTION_FILE>\fR
+A file whose content is the value of {selection}; `\-` reads it from stdin, and then no input is asked for
+.TP
+\fB\-\-no\-input\fR
+Never ask for a missing input
+.TP
+\fB\-\-json\fR
+Print the result record as JSON instead of the text
+.TP
+\fB\-\-no\-events\fR
+Write no agent\-events run
+.TP
+\fB\-\-expect\-sha256\fR \fI<HASH>\fR
+Refuse the script unless the SHA\-256 of its content is this hex value
+.TP
+\fB\-\-triggered\fR
+Run with the limits of a run nobody watches (a schedule): only the file tools of the script, inside the directory of the run, without any settings of the user or the repository. The run is an error when it needs a decision or a tool call is denied
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fISCRIPT\fR>
+A script file, or the name of a project or user script
+.SH "COMMAND SHOW"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts show\fR [\fB\-\-dir\fR] [\fB\-\-input\fR] [\fB\-\-file\fR] [\fB\-\-selection\fR] [\fB\-\-selection\-file\fR] [\fB\-\-no\-input\fR] [\fB\-\-json\fR] [\fB\-\-no\-events\fR] [\fB\-\-expect\-sha256\fR] [\fB\-\-triggered\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISCRIPT\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+Print what `run` would do, and do nothing of it.
+.PP
+The argv of the harness, the working directory, the timeout, the output target, the expanded prompt and whether it goes to the standard input. It starts no process, writes no file and takes no lock. Its failures and exit codes are those of `run` before the harness starts.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-\-dir\fR \fI<DIR>\fR
+The working directory of the run [default: the current directory]
+.TP
+\fB\-\-input\fR \fI<K=V>\fR
+A value of a declared input; may be given more than once
+.TP
+\fB\-\-file\fR \fI<FILE>\fR
+The value of {file}
+.TP
+\fB\-\-selection\fR \fI<SELECTION>\fR
+The value of {selection}
+.TP
+\fB\-\-selection\-file\fR \fI<SELECTION_FILE>\fR
+A file whose content is the value of {selection}; `\-` reads it from stdin, and then no input is asked for
+.TP
+\fB\-\-no\-input\fR
+Never ask for a missing input
+.TP
+\fB\-\-json\fR
+Print the result record as JSON instead of the text
+.TP
+\fB\-\-no\-events\fR
+Write no agent\-events run
+.TP
+\fB\-\-expect\-sha256\fR \fI<HASH>\fR
+Refuse the script unless the SHA\-256 of its content is this hex value
+.TP
+\fB\-\-triggered\fR
+Run with the limits of a run nobody watches (a schedule): only the file tools of the script, inside the directory of the run, without any settings of the user or the repository. The run is an error when it needs a decision or a tool call is denied
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fISCRIPT\fR>
+A script file, or the name of a project or user script
+.SH "COMMAND NEW"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts new\fR [\fB\-\-user\fR] [\fB\-\-harness\fR] [\fB\-\-force\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+Write a new script from a template.
+.PP
+The file is `.agents/scripts/<name>.md` in the root of the repository that holds the current directory. Exit code 2 when nothing was written.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-\-user\fR
+Write it to the user scripts directory instead
+.TP
+\fB\-\-harness\fR \fI<ID>\fR [default: claude]
+The harness of the script
+.TP
+\fB\-\-force\fR
+Overwrite an existing file
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fINAME\fR>
+The name of the script: lowercase letters, digits and `\-`
+.SH "COMMAND VALIDATE"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts validate\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIPATH\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+Check a script file; exit code 2 with the reasons when it is invalid
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPATH\fR>
+The script file
+.SH "COMMAND LIST"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts list\fR [\fB\-h\fR|\fB\-\-help\fR] [\fIDIR\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+List the project and user scripts
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIDIR\fR]
+A directory of the project [default: the current directory]
+.SH "COMMAND COMPLETIONS"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS SYNOPSIS
+\fBagent\-scripts completions\fR [\fB\-h\fR|\fB\-\-help\fR] <\fISHELL\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS DESCRIPTION
+Print the completion script of a shell
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SS OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fISHELL\fR>
+The shell
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+bash
+.IP \(bu 2
+elvish
+.IP \(bu 2
+fish
+.IP \(bu 2
+powershell
+.IP \(bu 2
+zsh
+.RE

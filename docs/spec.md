@@ -140,6 +140,7 @@ agent-scripts list [<dir>]
 agent-scripts run <path|name> [flags]
 agent-scripts show <path|name> [flags]
 agent-scripts new <name> [--user] [--harness <id>] [--force]
+agent-scripts completions <bash|zsh|fish|powershell|elvish>
 ```
 
 `--version` and `--help` exit 0, as does a call without a subcommand. An unknown flag or a malformed value is a usage error: exit code 2 and a message on standard error.
@@ -216,6 +217,12 @@ A `run --no-input` that would end before the harness starts ends `show` the same
 Writes `<name>.md` from a template with comments to `.agents/scripts/` in the [project root](#discovery) of the current directory, with `--user` to the scripts of the user config directory, and prints the file. `--harness` (default `claude`) is the harness of the script; it must be built in or defined in `config.json`. The template gives the script no tools.
 
 Nothing is written and the exit code is 2 when the name is not a valid [name](#frontmatter-keys), the harness is unknown, the file exists (without `--force`), or the new file would be invalid (another file of the directory has the name). For the project also when a gh-aw workflow has the name, or `.agents/scripts` leads out of the root through a symlink. The text is validated before it is written. `--force` replaces the file itself: a symlink at its place is replaced, not followed.
+
+### `completions`
+
+Prints the completion script of the shell to standard output and exits 0; another value is a usage error (exit code 2). It completes subcommands, flags and their fixed values, not script names.
+
+The release archives hold these scripts (`agent-scripts.bash`, `_agent-scripts`, `agent-scripts.fish`, `_agent-scripts.ps1`, `agent-scripts.elv`) and the man page `agent-scripts.1`, which names no version, beside the binary. They are committed in `completions/` and `man/`, and a test fails when they differ from the command line.
 
 ### Result record
 

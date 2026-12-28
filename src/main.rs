@@ -11,7 +11,10 @@ use agent_scripts::format::{self, Issue, Kind};
 use agent_scripts::harness;
 use agent_scripts::prompt::Prompter;
 use agent_scripts::run::{self, Host, Outcome, Plan, Request, Status};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
+
+mod completions;
 
 /// Run agent scripts: saved agent calls as Markdown files with YAML frontmatter.
 #[derive(Debug, Parser)]
@@ -62,6 +65,11 @@ enum Command {
     List {
         /// A directory of the project [default: the current directory].
         dir: Option<PathBuf>,
+    },
+    /// Print the completion script of a shell.
+    Completions {
+        /// The shell.
+        shell: Shell,
     },
 }
 
@@ -132,8 +140,17 @@ fn main() -> ExitCode {
         }) => new_script(&name, user, &harness, force),
         Some(Command::Validate { path }) => validate(&path),
         Some(Command::List { dir }) => list(dir.as_deref().unwrap_or(Path::new("."))),
+        Some(Command::Completions { shell }) => print_completions(shell),
         None => ExitCode::SUCCESS,
     }
+}
+
+fn print_completions(shell: Shell) -> ExitCode {
+    let mut script = Vec::new();
+    completions::completions(shell, &mut Cli::command(), &mut script);
+    // As in `out`: a closed pipe is not an error.
+    let _ = std::io::stdout().write_all(&script);
+    ExitCode::SUCCESS
 }
 
 /// Once per call, on stderr: the old macOS config directory is still there.
