@@ -1,0 +1,33 @@
+# A push to a release branch is handled by the reusable workflow release-branch.yml of GravionLabs/ci: it keeps the
+# release PR `release: next` into main open and current and closes the issues merged into the branch. A person merges
+# the release PR (the variable RELEASE_AUTO_MERGE stays unset).
+# Started by hand (on the release branch), it runs once without a new push; dry-run, the default, changes nothing.
+# CI_APP_ID and CI_APP_PRIVATE_KEY: id and private key of the GitHub App gravionlabs-ci (a PR created with the
+# GITHUB_TOKEN triggers no required checks).
+# project-url stays empty (no Needs sync): the repository has no secret PROJECT_TOKEN.
+name: Release branch
+
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only print what would change
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  release-branch:
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: GravionLabs/ci/.github/workflows/release-branch.yml@v1
+    with:
+      dry-run: ${{ inputs.dry-run == true }}
+    secrets:
+      CI_APP_ID: ${{ secrets.CI_APP_ID }}
+      CI_APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}
