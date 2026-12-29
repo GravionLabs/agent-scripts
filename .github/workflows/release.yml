@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.version.outputs.semver }}
+      version: ${{ steps.version.outputs.major-minor-patch }}
       released: ${{ steps.tag.outputs.released }}
     steps:
       - name: Refuse a release from another branch
@@ -76,11 +76,12 @@ jobs:
           # below 1.0 the repository's GitVersion.yml applies: breaking changes raise the minor version
           conventional-commits: "false"
           gitversion-config-file: GitVersion.yml
-          # a release is always stable; a dry run on another branch shows the version main would get
+          # a release is always stable. The version is major-minor-patch: on another branch semver keeps the branch
+          # label also on this channel, and a dry run there shows the version main would get
           channel: stable
       - name: Check the version
         env:
-          VERSION: ${{ steps.version.outputs.semver }}
+          VERSION: ${{ steps.version.outputs.major-minor-patch }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected version: $VERSION" >&2; exit 1; }
           echo "version: $VERSION"
@@ -89,7 +90,7 @@ jobs:
         id: tag
         if: ${{ !inputs.dry-run }}
         env:
-          VERSION: ${{ steps.version.outputs.semver }}
+          VERSION: ${{ steps.version.outputs.major-minor-patch }}
         run: |
           set -euo pipefail
           rc=0
