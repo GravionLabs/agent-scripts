@@ -1,18 +1,24 @@
-# Release of agent-scripts, started by hand (workflow_dispatch) on main.
+# Release of agent-scripts: a push to main (the merge of a pull request) releases; workflow_dispatch starts it by hand.
 #
 #   ci.yml -> determine-version (GitVersion.yml) -> the binary archives of every target, built with that version
 #   -> gh-release: writes the version into Cargo.toml and Cargo.lock, regenerates CHANGELOG.md with git-cliff, commits
-#   both to main ([skip ci]), tags that commit v<version>, creates the GitHub Release (SBOM attached) and closes the
-#   issues and milestones it shipped -> the archives and SHA256SUMS are attached to the release.
+#   both to main ([skip ci], so that commit starts no second release), tags that commit v<version>, creates the GitHub
+#   Release (SBOM attached) and closes the issues and milestones it shipped -> the archives and SHA256SUMS are attached
+#   to the release.
 #
 # The archives are built before the tag is written, so a failed build leaves no tag and no release behind.
-# Archives: agent-scripts-<version>-<target>.tar.gz (.zip on Windows), each with the binary, README.md, LICENSE-MIT and LICENSE-APACHE.
+# Archives: agent-scripts-<version>-<target>.tar.gz (.zip on Windows), each with the binary, README.md, LICENSE-MIT, LICENSE-APACHE, the
+# shell completions of completions/ and the man page man/agent-scripts.1, all side by side.
 #
-# The release job refuses, before it writes anything, when main is no longer the dispatched commit: gh-release checks
-# out the tip of main, so the tag would describe other code than the archives. Dispatch the release again then.
+# When the tag v<version> exists already, the run ends green after the version job and writes nothing.
 #
-# dry-run: true builds and smoke tests the archives and writes SHA256SUMS as a workflow artifact; it creates no commit,
-# tag or release.
+# The release job writes nothing when main is no longer the commit of the run: gh-release checks out the tip of main,
+# so the tag would describe other code than the archives. After a push it ends green with a notice, because the run of
+# the newer commit releases both; a start by hand fails, dispatch the release again then. A commit that lands after
+# that check fails gh-release before its first write (expected-commit).
+#
+# dry-run: true (start by hand only, on any branch) builds and smoke tests the archives and writes SHA256SUMS as a
+# workflow artifact; it creates no commit, tag or release. A push has no inputs, so it is always a real release.
 #
 # GH_PAT: a token of a repository admin (classic PAT with scope `repo`, or fine-grained with contents: write). The
 # `main` ruleset requires a pull request and the `ci` check; the admin role bypasses it, the GITHUB_TOKEN cannot, so
@@ -20,6 +26,8 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry-run:
@@ -48,14 +56,15 @@ jobs:
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.version.outputs.semver }}
+      version: ${{ steps.version.outputs.major-minor-patch }}
+      released: ${{ steps.tag.outputs.released }}
     steps:
       - name: Refuse a release from another branch
         if: ${{ github.ref != 'refs/heads/main' && !inputs.dry-run }}
         env:
           REF: ${{ github.ref_name }}
         run: |
-          echo "a release is dispatched on main, not on $REF (dry-run works on any branch)" >&2
+          echo "a release runs on main, not on $REF (dry-run works on any branch)" >&2
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -67,18 +76,39 @@ jobs:
           # below 1.0 the repository's GitVersion.yml applies: breaking changes raise the minor version
           conventional-commits: "false"
           gitversion-config-file: GitVersion.yml
-          # a release is always stable; a dry run on another branch shows the version main would get
+          # a release is always stable. The version is major-minor-patch: on another branch semver keeps the branch
+          # label also on this channel, and a dry run there shows the version main would get
           channel: stable
       - name: Check the version
         env:
-          VERSION: ${{ steps.version.outputs.semver }}
+          VERSION: ${{ steps.version.outputs.major-minor-patch }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected version: $VERSION" >&2; exit 1; }
           echo "version: $VERSION"
+      # A dry run writes nothing anyway, so it builds also when the version is released.
+      - name: Check whether the version is released
+        id: tag
+        if: ${{ !inputs.dry-run }}
+        env:
+          VERSION: ${{ steps.version.outputs.major-minor-patch }}
+        run: |
+          set -euo pipefail
+          rc=0
+          git ls-remote --exit-code origin "refs/tags/v$VERSION" >/dev/null || rc=$?
+          case $rc in
+            0)
+              echo "released=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::the tag v$VERSION exists already, nothing to release. If its GitHub Release or assets are missing, see docs/agents-md-refs/release.md."
+              ;;
+            2) ;;
+            *) echo "could not query origin for the tag v$VERSION (exit $rc)" >&2; exit 1 ;;
+          esac
 
+  # Skipped when the version is released, and with it checksums and release.
   build:
     name: Build ${{ matrix.target }}
     needs: version
+    if: ${{ needs.version.outputs.released != 'true' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -92,7 +122,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
-      # Checks out the dispatched commit, sets the version in Cargo.toml for this build, builds --release, packs
+      # Checks out the commit of the run, sets the version in Cargo.toml for this build, builds --release, packs
       # the archive with its .sha256, runs the packed binary with --version and uploads both as the artifact <target>.
       - uses: GravionLabs/ci/rust/release-binary@v1
         with:
@@ -101,7 +131,7 @@ jobs:
           binary: agent-scripts
           target: ${{ matrix.target }}
           archive-name: agent-scripts-${{ needs.version.outputs.version }}-${{ matrix.target }}
-          extra-files: README.md LICENSE-MIT LICENSE-APACHE
+          extra-files: README.md LICENSE-MIT LICENSE-APACHE completions/agent-scripts.bash completions/_agent-scripts completions/agent-scripts.fish completions/_agent-scripts.ps1 completions/agent-scripts.elv man/agent-scripts.1
 
   checksums:
     name: SHA256SUMS
@@ -150,25 +180,34 @@ jobs:
           token: ${{ secrets.GH_PAT }} # pushes the version commit past the main ruleset
 
       # gh-release has no input for the ref and checks out the tip of main, so this runs right before it. A re-run
-      # after the version commit was pushed is refused too: main has moved.
-      - name: Refuse when main moved since the dispatch
+      # after the version commit was pushed writes nothing either: main has moved.
+      - name: Check that main has not moved
+        id: main
         env:
-          DISPATCHED: ${{ github.sha }}
+          BUILT: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           tip=$(git rev-parse refs/remotes/origin/main)
-          if [ "$tip" != "$DISPATCHED" ]; then
-            echo "main moved since the dispatch: origin/main is $tip, the release built $DISPATCHED; nothing was written by this job, dispatch the release again" >&2
+          if [ "$tip" = "$BUILT" ]; then exit 0; fi
+          moved="main moved: origin/main is $tip, the release built $BUILT; nothing was written by this job"
+          if [ "$EVENT" != "push" ]; then
+            echo "$moved, dispatch the release again" >&2
             exit 1
           fi
+          echo "moved=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::$moved, the run of the newer commit releases both. If this is a re-run of a release that stopped after tagging v$VERSION, see docs/agents-md-refs/release.md."
 
       # Commits Cargo.toml, Cargo.lock and CHANGELOG.md to main in one [skip ci] commit, tags that commit, creates the
       # release (skipped when it exists) and closes the issues and milestones it shipped.
       - name: Create GitHub Release
+        if: ${{ steps.main.outputs.moved != 'true' }}
         uses: GravionLabs/ci/versioning/gh-release@v1
         with:
           version: ${{ needs.version.outputs.version }}
+          expected-commit: ${{ github.sha }}
           changelog-file: CHANGELOG.md
           cliff-config: cliff.toml
           update-changelog: "true"
@@ -180,11 +219,13 @@ jobs:
           token: ${{ secrets.GH_PAT }}
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ steps.main.outputs.moved != 'true' }}
         with:
           name: release-${{ needs.version.outputs.version }}
           path: dist
 
       - name: Attach the archives and SHA256SUMS
+        if: ${{ steps.main.outputs.moved != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.version.outputs.version }}

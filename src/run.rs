@@ -1,5 +1,6 @@
 //! Running a script (ADR 0019 "Runner"): one read of the file, the checks, the harness in print
-//! mode, the output target and the result record.
+//! mode, the output target and the result record. [`plan`] stops before the harness starts and says
+//! what a run would do.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -7,7 +8,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,7 @@ use crate::expand::{self, ExpandError, Values};
 use crate::file_id::{self, FileId};
 use crate::format::{Issue, Script, Target};
 use crate::harness::{self, Call, Harness};
+use crate::prompt::{self, Prompter};
 use crate::{changes, dir, output, process, triggered};
 
 /// How a run ended.
@@ -107,7 +109,8 @@ pub struct Outcome {
     pub warnings: Vec<Issue>,
     /// What the harness wrote to its standard error.
     pub stderr: String,
-    /// Why the events of the run are missing or incomplete. It changes nothing else of the run.
+    /// Why the events of the run are missing or incomplete, or old run files were not deleted. It
+    /// changes nothing else of the run.
     pub events_warning: Option<String>,
 }
 
@@ -177,10 +180,10 @@ pub struct Host {
     /// The host applies the target `replace` itself, with the text of the record. Without it such a
     /// script is refused.
     pub replace: bool,
-    /// Write an agent-events run for a run inside a git working tree.
+    /// Write an agent-events run.
     pub events: bool,
-    /// The directory of the run files, an absolute path; without one
-    /// `<git-common-dir>/.agents/events`.
+    /// The directory of the run files, an absolute path; without one the directory of the user of the
+    /// agent-events `jsonl-file` binding, such as `~/.local/state/agent-events`.
     pub events_dir: Option<PathBuf>,
     /// The id of that run; without one the runner makes one.
     pub events_run: Option<String>,
@@ -189,10 +192,12 @@ pub struct Host {
 impl Host {
     /// The files and directories of the user.
     pub fn user() -> Host {
+        // resolved once: both are in one directory, also while it is being created
+        let config = dir::user_config_dir();
         Host {
             harnesses: Vec::new(),
-            config_file: dir::user_config_dir().map(|d| d.join("config.json")),
-            user_scripts: dir::user_scripts_dir(),
+            config_file: config.as_ref().map(|d| d.join("config.json")),
+            user_scripts: config.map(|d| d.join("scripts")),
             state_dir: dir::state_dir(),
             replace: false,
             events: true,
@@ -257,7 +262,9 @@ fn reasons(file: &Path, errors: &[Issue]) -> String {
 fn load(request: &Request, host: &Host) -> Result<(Script, File, FileId), Box<Outcome>> {
     let (file, name) = locate(request, host).map_err(|e| Box::new(refused(e)))?;
     let unreadable = |e: std::io::Error| Box::new(refused(format!("{}: {e}", file.display())));
-    let canonical = file.canonicalize().map_err(unreadable)?;
+    let canonical = file
+        .canonicalize()
+        .map_err(|e| unreadable(dir::explain_link(&file, e)))?;
     if !canonical.is_file() {
         return Err(Box::new(refused(format!("{}: not a file", file.display()))));
     }
@@ -291,6 +298,12 @@ fn load(request: &Request, host: &Host) -> Result<(Script, File, FileId), Box<Ou
     Ok((script, handle, id))
 }
 
+const NO_STATE_DIR: &str = "there is no state directory for the run lock";
+
+fn millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The lock of a run, released when dropped.
 struct RunLock(File);
 
@@ -305,9 +318,7 @@ impl Drop for RunLock {
 /// Takes the lock of the script file `id`, one for all its hard links. The operating system releases
 /// it with the lock file, so a run that crashed leaves none.
 fn lock(state_dir: Option<&Path>, id: FileId) -> Result<RunLock, String> {
-    let locks = state_dir
-        .ok_or("there is no state directory for the run lock")?
-        .join("locks");
+    let locks = state_dir.ok_or(NO_STATE_DIR)?.join("locks");
     fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
     let path = locks.join(format!("{:x}-{:x}.lock", id.volume, id.index));
     let file = File::options()
@@ -325,29 +336,166 @@ fn lock(state_dir: Option<&Path>, id: FileId) -> Result<RunLock, String> {
 
 /// Runs the script of `request` and returns when it ended. Setting `cancel` ends the run.
 pub fn run(request: &Request, host: &Host, cancel: &AtomicBool) -> Outcome {
-    let started = Instant::now();
+    run_with(request, host, cancel, None)
+}
+
+/// Like [`run`], and asks `prompter` for each required input the request has no value of, in the
+/// order of the script, before the run starts (see [`crate::prompt`]). A triggered run never asks.
+/// The end of the input refuses the run as a usage error; `cancel` set while asking cancels it.
+pub fn run_prompting(
+    request: &Request,
+    host: &Host,
+    cancel: &AtomicBool,
+    prompter: &mut dyn Prompter,
+) -> Outcome {
+    run_with(request, host, cancel, Some(prompter))
+}
+
+fn run_with(
+    request: &Request,
+    host: &Host,
+    cancel: &AtomicBool,
+    prompter: Option<&mut dyn Prompter>,
+) -> Outcome {
+    let mut started = Instant::now();
     // the file is held until the end of the run, see `load`
     let (script, _file, id) = match load(request, host) {
         Ok(loaded) => loaded,
         Err(outcome) => return *outcome,
     };
-    let events = host
-        .events
-        .then(|| {
-            Events::start(
-                &request.dir,
-                request.path.as_deref(),
-                host.events_dir.as_deref(),
-                host.events_run.as_deref(),
-                &script,
-            )
-        })
-        .flatten();
-    let mut outcome = execute(&script, id, request, host, cancel);
+    let mut answered;
+    let mut request = request;
+    // how asking ended; `None` when nothing was to ask
+    let mut asked = None;
+    if let Some(prompter) = prompter.filter(|_| !request.triggered) {
+        answered = request.clone();
+        asked = Some(prompt::fill(&script, &mut answered.inputs, prompter));
+        request = &answered;
+        // the time somebody takes to answer is not part of the run
+        started = Instant::now();
+    }
+    let mut events = host.events.then(|| {
+        Events::start(
+            &request.dir,
+            request.path.as_deref(),
+            host.events_dir.as_deref(),
+            host.events_run.as_deref(),
+            &script,
+        )
+    });
+    let mut progress = || {
+        if let Some(events) = &mut events {
+            events.tick();
+        }
+    };
+    let mut outcome = match asked {
+        Some(_) if cancel.load(Ordering::SeqCst) => Outcome::new(Status::Cancelled, None),
+        Some(Err(reason)) => {
+            let mut outcome = refused(reason);
+            outcome.usage = true;
+            outcome
+        }
+        _ => execute(&script, id, request, host, cancel, &mut progress),
+    };
     outcome.events_warning = events.and_then(|events| events.finish(&outcome));
     outcome.warnings = script.warnings;
-    outcome.record.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    outcome.record.duration_ms = millis(started);
     outcome
+}
+
+/// What a run of a request would do: everything that is settled before the harness starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The argv of the harness; the program as the definition writes it.
+    pub argv: Vec<String>,
+    /// The working directory of the run, absolute.
+    pub dir: PathBuf,
+    pub timeout: Duration,
+    pub target: Target,
+    /// The file the targets `file` and `append` write.
+    pub output_path: Option<PathBuf>,
+    /// The expanded prompt, as the harness gets it (of a triggered run with its instruction).
+    pub prompt: String,
+    /// The prompt goes to the standard input of the harness; `argv` does not hold it.
+    pub print_stdin: bool,
+    /// The tool entries of the script a triggered run does not give to the agent, as written.
+    pub dropped_tools: Vec<String>,
+    /// The warnings of the script file.
+    pub warnings: Vec<Issue>,
+}
+
+impl Plan {
+    /// `{ argv, dir, timeout, output: { target, path? }, prompt, printStdin }`, the timeout in
+    /// seconds.
+    pub fn to_json(&self) -> Value {
+        let mut output = Map::new();
+        output.insert("target".into(), json!(self.target.as_str()));
+        if let Some(path) = &self.output_path {
+            output.insert("path".into(), json!(path.to_string_lossy()));
+        }
+        json!({
+            "argv": self.argv,
+            "dir": self.dir.to_string_lossy(),
+            "timeout": self.timeout.as_secs(),
+            "output": output,
+            "prompt": self.prompt,
+            "printStdin": self.print_stdin,
+        })
+    }
+}
+
+/// What [`run`] would do with `request`, without doing it: it starts no process, writes no file and
+/// no events and takes no lock. An error is the outcome [`run`] would have before the harness
+/// starts. Not foreseen is what only the lock or the start of the process tell: a run of the script
+/// that is already running, a state directory that cannot be written and a program the system does
+/// not start.
+pub fn plan(request: &Request, host: &Host) -> Result<Plan, Box<Outcome>> {
+    let started = Instant::now();
+    let (script, _file, _id) = load(request, host)?;
+    let failed = |mut outcome: Box<Outcome>| {
+        outcome.warnings = script.warnings.clone();
+        outcome.record.duration_ms = millis(started);
+        outcome
+    };
+    let prepared = prepare(&script, request, host).map_err(failed)?;
+    // in the order of a run: the lock needs a state directory, then the program is looked up
+    let startable = if host.state_dir.is_none() {
+        Err(refused(NO_STATE_DIR))
+    } else {
+        prepared
+            .argv
+            .first()
+            .ok_or_else(|| "the harness has no command".to_owned())
+            .and_then(|program| process::resolve(program, request.path.as_deref()))
+            .map_err(|e| Outcome::new(Status::Failed, Some(e)))
+    };
+    if let Err(mut outcome) = startable {
+        outcome.record.dropped_tools = prepared.dropped;
+        return Err(failed(Box::new(outcome)));
+    }
+    Ok(Plan {
+        argv: prepared.argv,
+        dir: prepared.dir,
+        timeout: script.timeout,
+        target: script.output.target,
+        output_path: prepared.target.map(|(file, _)| file),
+        prompt: prepared.prompt,
+        print_stdin: prepared.print_stdin,
+        dropped_tools: prepared.dropped,
+        warnings: script.warnings,
+    })
+}
+
+/// The checked parts of one run.
+struct Prepared {
+    argv: Vec<String>,
+    dir: PathBuf,
+    /// The output file, and whether to append.
+    target: Option<(PathBuf, bool)>,
+    prompt: String,
+    /// The prompt goes to the standard input.
+    print_stdin: bool,
+    dropped: Vec<String>,
 }
 
 fn execute(
@@ -356,19 +504,47 @@ fn execute(
     request: &Request,
     host: &Host,
     cancel: &AtomicBool,
+    running: &mut dyn FnMut(),
 ) -> Outcome {
+    let prepared = match prepare(script, request, host) {
+        Ok(prepared) => prepared,
+        Err(outcome) => return *outcome,
+    };
+    let mut outcome = start(
+        script,
+        id,
+        request,
+        host,
+        cancel,
+        &prepared.dir,
+        &prepared.argv,
+        prepared.print_stdin.then_some(prepared.prompt.as_str()),
+        prepared.target,
+        running,
+    );
+    outcome.record.dropped_tools = prepared.dropped;
+    outcome
+}
+
+/// The planning step of a run: the harness, the directory, the prompt, the output file and the argv.
+/// It reads only; [`plan`] relies on that.
+fn prepare(script: &Script, request: &Request, host: &Host) -> Result<Prepared, Box<Outcome>> {
+    let refusal = |reason: String| Box::new(refused(reason));
     let harness = match harness::find(
         &script.harness,
         &host.harnesses,
         host.config_file.as_deref(),
     ) {
         Ok(harness) => harness,
-        Err(e) => return refused(e),
+        Err(e) => return Err(refusal(e)),
     };
     let dir = match std::path::absolute(&request.dir) {
         Ok(dir) if dir.is_dir() => dir,
         _ => {
-            return refused(format!("{}: not a directory", request.dir.display()));
+            return Err(refusal(format!(
+                "{}: not a directory",
+                request.dir.display()
+            )));
         }
     };
     // the permission rules name the directory with its symlinks resolved, and so does `{dir}`
@@ -377,7 +553,7 @@ fn execute(
             .and_then(|dir| triggered::rule_path(&dir).map(|root| (dir, root)));
         match resolved {
             Ok((dir, root)) => (dir, Some(root)),
-            Err(e) => return refused(e),
+            Err(e) => return Err(refusal(e)),
         }
     } else {
         (dir, None)
@@ -396,22 +572,18 @@ fn execute(
             Box::new(outcome)
         })
     };
-    let prompt = match expanded(&script.prompt) {
-        Ok(prompt) => prompt,
-        Err(outcome) => return *outcome,
-    };
+    let prompt = expanded(&script.prompt)?;
     // the output path is settled before the harness starts
     let target = match script.output.target {
         Target::Show => None,
         Target::Replace if host.replace => None,
         Target::Replace => {
-            return refused("the output target replace is not available here");
+            return Err(refusal(
+                "the output target replace is not available here".into(),
+            ));
         }
         target @ (Target::File | Target::Append) => {
-            let path = match expanded(script.output.path.as_deref().unwrap_or_default()) {
-                Ok(path) => path,
-                Err(outcome) => return *outcome,
-            };
+            let path = expanded(script.output.path.as_deref().unwrap_or_default())?;
             let checked = output::resolve(&dir, &path).and_then(|file| {
                 if root.is_some() {
                     triggered::check_output(&file)?;
@@ -420,7 +592,7 @@ fn execute(
             });
             match checked {
                 Ok(file) => Some((file, target == Target::Append)),
-                Err(e) => return refused(e),
+                Err(e) => return Err(refusal(e)),
             }
         }
     };
@@ -444,18 +616,36 @@ fn execute(
         }
         None => harness.argv(call).map(|argv| (argv, Vec::new())),
     };
-    let (argv, dropped) = match built {
-        Ok(built) => built,
-        Err(e) => return refused(e),
-    };
-    let mut outcome = start(script, id, request, host, cancel, &dir, &argv, target);
-    outcome.record.dropped_tools = dropped;
-    outcome
+    let (argv, dropped) = built.map_err(refusal)?;
+    if !harness.print_stdin
+        && let Some((program, args)) = argv.split_first()
+    {
+        // the file that is started; a program that is not found fails later, as it is written
+        let file = process::resolve(program, request.path.as_deref());
+        let program = file.map_or_else(|_| program.into(), PathBuf::into_os_string);
+        // `print_args` are the end of the argv
+        let prompt_args = args.len().saturating_sub(harness.print_args.len());
+        process::check_length(
+            process::Platform::HERE,
+            &program.to_string_lossy(),
+            args,
+            prompt_args,
+        )
+        .map_err(refusal)?;
+    }
+    Ok(Prepared {
+        argv,
+        dir,
+        target,
+        prompt,
+        print_stdin: harness.print_stdin,
+        dropped,
+    })
 }
 
-/// Starts the harness with `argv` in `dir` and applies the output `target` (the file, and whether
-/// to append).
-#[allow(clippy::too_many_arguments)] // the parts of one run that `execute` has settled
+/// Starts the harness with `argv` in `dir`, with `input` on its standard input, and applies the output `target` (the file, and whether
+/// to append). `running` is called while the harness runs.
+#[allow(clippy::too_many_arguments)] // the parts of one run that `prepare` has settled
 fn start(
     script: &Script,
     id: FileId,
@@ -464,7 +654,9 @@ fn start(
     cancel: &AtomicBool,
     dir: &Path,
     argv: &[String],
+    input: Option<&str>,
     target: Option<(PathBuf, bool)>,
+    running: &mut dyn FnMut(),
 ) -> Outcome {
     // held until the end of the run
     let _lock = match lock(host.state_dir.as_deref(), id) {
@@ -476,7 +668,7 @@ fn start(
     if cancel.load(Ordering::SeqCst) {
         return Outcome::new(Status::Cancelled, None);
     }
-    let finished = match process::run(argv, dir, search, script.timeout, cancel) {
+    let finished = match process::run(argv, input, dir, search, script.timeout, cancel, running) {
         Ok(finished) => finished,
         Err(e) => return Outcome::new(Status::Failed, Some(e)),
     };

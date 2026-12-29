@@ -16,13 +16,13 @@ use crate::common::{isolate, no_home};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-harness");
 
-struct Setup {
+pub struct Setup {
     root: TempDir,
 }
 
 impl Setup {
     /// A work directory, and a user config whose harness `fake` is the fake harness.
-    fn new() -> Setup {
+    pub fn new() -> Setup {
         let setup = Setup {
             root: tempfile::tempdir().expect("temp dir"),
         };
@@ -43,14 +43,28 @@ impl Setup {
         open.as_object_mut().unwrap().remove("isolateArgs");
         let mut missing = fake.clone();
         missing["command"] = json!(["no-such-program-agent-scripts"]);
+        let mut stdin = fake.clone();
+        stdin["printArgs"] = json!(["-p"]);
+        stdin["printStdin"] = json!(true);
+        let mut both = fake.clone();
+        both["printStdin"] = json!(true);
+        let mut neither = fake.clone();
+        neither["printArgs"] = json!(["-p"]);
+        let mut wrong = stdin.clone();
+        wrong["printStdin"] = json!("yes");
         let config = json!({"harnesses": {
             "fake": fake, "unlimited": unlimited, "open": open, "missing": missing,
+            "stdin": stdin, "both": both, "neither": neither,
         }});
+        setup.write(
+            "wrong.json",
+            &json!({"harnesses": {"wrong": wrong}}).to_string(),
+        );
         setup.write("config/config.json", &config.to_string());
         setup
     }
 
-    fn path(&self, path: &str) -> PathBuf {
+    pub fn path(&self, path: &str) -> PathBuf {
         self.root.path().join(path)
     }
 
@@ -66,7 +80,7 @@ impl Setup {
     }
 
     /// A script of the harness `fake` with the frontmatter lines `front`.
-    fn script(&self, front: &str, body: &str) -> PathBuf {
+    pub fn script(&self, front: &str, body: &str) -> PathBuf {
         let harness = if front.contains("harness:") {
             ""
         } else {
@@ -78,7 +92,7 @@ impl Setup {
         )
     }
 
-    fn command(&self, script: &str, args: &[&str]) -> Command {
+    pub fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent-scripts"));
         isolate(&mut command, &self.path("home"))
             .arg("run")
@@ -110,12 +124,12 @@ impl Setup {
         (out.status.code().expect("an exit code"), record)
     }
 
-    fn started(&self) -> bool {
+    pub fn started(&self) -> bool {
         self.path("record").exists()
     }
 
     /// The arguments the harness got.
-    fn argv(&self) -> Vec<String> {
+    pub fn argv(&self) -> Vec<String> {
         let mut values: Vec<String> = self
             .read("record")
             .split_terminator('\0')
@@ -139,7 +153,7 @@ impl Setup {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -262,11 +276,18 @@ fn the_built_in_claude_is_called_with_the_tools_of_the_script_only() {
         ),
     ] {
         let script = s.script(front, "- a list");
-        let (code, record) = s.json(&script, &[], &[("PATH", s.path("bin").to_str().unwrap())]);
+        let env = [
+            ("PATH", s.path("bin").display().to_string()),
+            ("FAKE_STDIN", s.path("input").display().to_string()),
+        ];
+        let env = env.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let (code, record) = s.json(&script, &[], &env);
         assert_eq!(code, 0, "{record}");
+        // no line break before a prompt that goes to the standard input
+        assert_eq!(s.read("input"), "- a list");
         let mut expected = vec!["--setting-sources", "user", "--strict-mcp-config"];
         expected.extend(tools);
-        expected.extend(["-p", "\n- a list"]);
+        expected.push("-p");
         assert_eq!(s.argv(), expected);
     }
 }
@@ -380,6 +401,22 @@ fn a_script_runs_by_its_name() {
     );
     assert_eq!(s.json(name, &[], &[]).0, 0);
     assert_eq!(s.argv().pop().unwrap(), "from the project");
+}
+
+#[test]
+fn a_name_that_two_files_claim_is_refused_in_both_file_orders() {
+    for other in ["a.md", "zz.md"] {
+        let s = Setup::new();
+        s.write("config/scripts/foo.md", "no frontmatter");
+        s.write(
+            &format!("config/scripts/{other}"),
+            "---\nname: foo\nharness: fake\n---\np",
+        );
+        let reason = s.refused(Path::new("foo"), &[]);
+        let mut files = [other, "foo.md"];
+        files.sort_unstable();
+        assert!(reason.contains(&files.join(", ")), "{other}: {reason}");
+    }
 }
 
 #[test]
@@ -963,4 +1000,159 @@ fn git_is_looked_up_in_the_path_of_the_request() {
     let outcome = run_on(&s, vec![FAKE.into()], Some(s.path("bin")));
     assert_eq!(outcome.record.status, Status::Ok, "{:?}", outcome.reason);
     assert_eq!(outcome.record.changed_files, Some(Vec::new()));
+}
+
+/// A prompt longer than any argument of Linux or a command line of Windows.
+fn long_prompt(s: &Setup) -> (PathBuf, String) {
+    // lines, quotes, backslashes and more bytes than characters
+    let mut prompt = "- ä \"q\" a\\b {x} $(y)\r\n".repeat(10_000);
+    prompt.truncate(200 * 1024);
+    prompt.push('.');
+    (s.write("selection", &prompt), prompt)
+}
+
+#[test]
+fn a_long_prompt_reaches_a_harness_on_its_standard_input() {
+    let s = Setup::new();
+    let (selection, prompt) = long_prompt(&s);
+    let script = s.script("harness: stdin", "{selection}");
+    let input = s.path("input");
+    let (code, record) = s.json(
+        &script,
+        &["--selection-file", selection.to_str().unwrap()],
+        &[("FAKE_STDIN", input.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{record}");
+    // the fake harness read to the end of its input, so the runner closed it
+    assert_eq!(fs::read(input).unwrap(), prompt.as_bytes());
+    assert_eq!(s.argv(), ["--isolate", "--tools", "", "-p"]);
+}
+
+#[test]
+fn a_definition_that_does_not_say_how_to_pass_the_prompt_is_refused() {
+    let s = Setup::new();
+    for harness in ["both", "neither"] {
+        let script = s.script(&format!("harness: {harness}"), "p");
+        let got = s.refused(&script, &[]);
+        assert!(got.contains("printStdin"), "{harness}: {got}");
+    }
+    fs::copy(s.path("wrong.json"), s.path("config/config.json")).unwrap();
+    let script = s.script("harness: wrong", "p");
+    let got = s.refused(&script, &[]);
+    assert!(got.contains("printStdin must be true or false"), "{got}");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_prompt_too_long_for_an_argument_is_refused_before_the_start() {
+    let s = Setup::new();
+    let (selection, _) = long_prompt(&s);
+    let script = s.script("", "{selection}");
+    let got = s.refused(&script, &["--selection-file", selection.to_str().unwrap()]);
+    let limit = if cfg!(windows) { "32766" } else { "131071" };
+    for part in [limit, "printStdin", "with the prompt has "] {
+        assert!(got.contains(part), "{got}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_argument_at_the_limit_of_linux_still_starts() {
+    let s = Setup::new();
+    let selection = s.write("selection", &"a".repeat(131_071));
+    let script = s.script("", "{selection}");
+    let args = ["--selection-file", selection.to_str().unwrap()];
+    let (code, record) = s.json(&script, &args, &[]);
+    assert_eq!(code, 0, "{record}");
+    assert_eq!(s.argv().pop().unwrap().len(), 131_071);
+    fs::remove_file(s.path("record")).unwrap();
+    s.write("selection", &"a".repeat(131_072));
+    let got = s.refused(&script, &args);
+    assert!(got.contains("131072 bytes"), "{got}");
+}
+
+#[test]
+fn a_harness_that_does_not_read_its_input_changes_no_result() {
+    let s = Setup::new();
+    let (selection, prompt) = long_prompt(&s);
+    let script = s.script("harness: stdin\ntimeout: 30s", "{selection}");
+    let args = ["--selection-file", selection.to_str().unwrap()];
+    // it ends early
+    let (code, record) = s.json(&script, &args, &[("FAKE_STDOUT", "done")]);
+    assert_eq!((code, &record["text"]), (0, &json!("done")), "{record}");
+    let (code, record) = s.json(&script, &args, &[("FAKE_EXIT", "7")]);
+    assert_eq!((code, &record["exitCode"]), (4, &json!(7)), "{record}");
+    // it writes more than a pipe holds before it reads, and reads it all then
+    let flood = (1024 * 1024).to_string();
+    let input = s.path("input");
+    let env = [
+        ("FAKE_FLOOD", flood.as_str()),
+        ("FAKE_STDIN", input.to_str().unwrap()),
+    ];
+    let (code, record) = s.json(&script, &args, &env);
+    assert_eq!(code, 0, "{}", record["status"]);
+    assert_eq!(record["text"].as_str().unwrap().len(), 1024 * 1024);
+    assert_eq!(fs::read(&input).unwrap(), prompt.as_bytes());
+    // or writes as much and never reads
+    let (code, record) = s.json(&script, &args, &env[..1]);
+    assert_eq!(code, 0, "{}", record["status"]);
+    assert_eq!(record["text"].as_str().unwrap().len(), 1024 * 1024);
+}
+
+#[test]
+fn the_timeout_ends_a_harness_while_its_input_is_written() {
+    let s = Setup::new();
+    let (selection, _) = long_prompt(&s);
+    let script = s.script("harness: stdin\ntimeout: 1s", "{selection}");
+    let started = Instant::now();
+    let (code, record) = s.json(
+        &script,
+        &["--selection-file", selection.to_str().unwrap()],
+        &[("FAKE_SLEEP_MS", "60000")],
+    );
+    assert_eq!((code, &record["status"]), (5, &json!("timeout")));
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_cancel_ends_a_harness_while_its_input_is_written() {
+    let s = Setup::new();
+    let ready = s.path("ready");
+    let harness = Harness {
+        id: "fake".into(),
+        command: vec![
+            FAKE.into(),
+            format!("FAKE_STARTED={}", ready.display()),
+            "FAKE_SLEEP_MS=60000".into(),
+        ],
+        tools_args: vec!["--host={tools}".into()],
+        isolate_args: vec!["--isolate".into()],
+        print_stdin: true,
+        ..Harness::default()
+    };
+    let host = Host {
+        harnesses: vec![harness],
+        state_dir: Some(s.path("state")),
+        ..Host::default()
+    };
+    let request = Request {
+        script: s
+            .script("timeout: 40s", "{selection}")
+            .display()
+            .to_string(),
+        dir: s.path("work"),
+        selection: Some("a".repeat(200 * 1024)),
+        ..Request::default()
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let started = Instant::now();
+    let outcome = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for(&ready);
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        agent_scripts::run::run(&request, &host, &cancel)
+    });
+    assert_eq!(outcome.record.status, Status::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(30));
 }

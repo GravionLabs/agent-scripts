@@ -40,7 +40,7 @@
           "enum": ["show", "file", "append", "replace"],
           "default": "show"
         },
-        "path": { "type": "string", "minLength": 1 }
+        "path": { "type": "string", "minLength": 1, "pattern": "[^/\\\\]$" }
       },
       "if": {
         "required": ["target"],

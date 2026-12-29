@@ -426,7 +426,7 @@ fn references(r: &mut Reader, key: &str, value: &Value) {
 }
 
 /// `on.workflow_dispatch.inputs`.
-fn inputs(r: &mut Reader, on: &Value) -> BTreeMap<String, Input> {
+fn inputs(r: &mut Reader, on: &Value, order: &mut Vec<String>) -> BTreeMap<String, Input> {
     let mut out = BTreeMap::new();
     let Some(value) = on
         .get("workflow_dispatch")
@@ -510,6 +510,7 @@ fn inputs(r: &mut Reader, on: &Value) -> BTreeMap<String, Input> {
                 }
             }
         }
+        order.push(name.to_owned());
         out.insert(name.to_owned(), input);
     }
     out
@@ -623,6 +624,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
     let mut gh_tools = Vec::new();
     let mut timeout = DEFAULT_TIMEOUT;
     let mut declared = BTreeMap::new();
+    let mut input_order = Vec::new();
     let mut description = None;
     let mut title = None;
     let mut extra = Mapping::new();
@@ -645,7 +647,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
                 }
             }
             "on" => {
-                declared = inputs(&mut r, value);
+                declared = inputs(&mut r, value, &mut input_order);
                 keep(&mut extra);
             }
             "safe-outputs" => keep(&mut extra),
@@ -745,6 +747,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
             model: engine_read.model,
             tools,
             inputs: declared,
+            input_order,
             output: Output::default(),
             timeout,
             max_turns: engine_read.max_turns,

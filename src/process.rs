@@ -11,7 +11,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,6 +81,41 @@ pub(crate) fn resolve(program: &str, search: Option<&OsStr>) -> Result<PathBuf, 
     Ok(found)
 }
 
+/// Whether the process `pid` of this host is running; `true` when that cannot be told.
+#[cfg(unix)]
+pub(crate) fn alive(pid: u32) -> bool {
+    // 0 and a negative number name groups of processes
+    let Some(pid) = i32::try_from(pid).ok().filter(|&pid| pid > 0) else {
+        return true;
+    };
+    // SAFETY: the signal 0 sends nothing, it only asks for the process.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Whether the process `pid` of this host is running; `true` when that cannot be told.
+#[cfg(windows)]
+pub(crate) fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: the handle is checked, used only while it is open and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return GetLastError() != ERROR_INVALID_PARAMETER;
+        }
+        let mut code = 0;
+        let told = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        !told || code == STILL_ACTIVE as u32
+    }
+}
+
 #[cfg(unix)]
 fn is_program(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -91,6 +126,98 @@ fn is_program(file: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_program(file: &Path) -> bool {
     file.is_file()
+}
+
+/// The system a process is started on, as far as the length of its arguments goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Platform {
+    Linux,
+    Windows,
+    /// Its limit is above the longest prompt.
+    Other,
+}
+
+impl Platform {
+    pub(crate) const HERE: Platform = if cfg!(target_os = "linux") {
+        Platform::Linux
+    } else if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::Other
+    };
+}
+
+/// `MAX_ARG_STRLEN` of Linux, without the NUL at the end.
+const LINUX_ARGUMENT: usize = 131_071;
+/// The command line of `CreateProcessW`, without the NUL at the end.
+const WINDOWS_COMMAND_LINE: usize = 32_766;
+
+/// The UTF-16 units of `arg` in a command line as the standard library quotes it, at most two more:
+/// the quotes are counted also where it leaves them out.
+fn quoted_units(arg: &str) -> usize {
+    let (mut units, mut backslashes) = (2, 0);
+    for c in arg.chars() {
+        units += c.len_utf16();
+        if c == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if c == '"' {
+            units += backslashes + 1;
+        }
+        backslashes = 0;
+    }
+    // those before the closing quote are doubled
+    units + backslashes
+}
+
+/// Refuses a start of `program` with `args`, of which those from `prompt_args` on hold the prompt,
+/// when `platform` cannot pass them. The error names the size, the limit and `printStdin`.
+pub(crate) fn check_length(
+    platform: Platform,
+    program: &str,
+    args: &[String],
+    prompt_args: usize,
+) -> Result<(), String> {
+    let (what, size, limit) = match platform {
+        Platform::Linux => {
+            let longest = args.iter().skip(prompt_args).map(String::len).max();
+            (
+                "the argument with the prompt has",
+                longest.unwrap_or(0),
+                format!("{LINUX_ARGUMENT} bytes per argument on Linux"),
+            )
+        }
+        Platform::Windows => {
+            // the program is in quotes, then a space before each argument
+            let program = program.encode_utf16().count() + 2;
+            let args: usize = args.iter().map(|a| 1 + quoted_units(a)).sum();
+            (
+                "the command line with the prompt has",
+                program + args,
+                format!("{WINDOWS_COMMAND_LINE} UTF-16 units on Windows"),
+            )
+        }
+        Platform::Other => return Ok(()),
+    };
+    let (max, unit) = match platform {
+        Platform::Windows => (WINDOWS_COMMAND_LINE, "UTF-16 units"),
+        _ => (LINUX_ARGUMENT, "bytes"),
+    };
+    if size <= max {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} {size} {unit}, over the limit of {limit}; a harness definition with printStdin passes the prompt on the standard input"
+    ))
+}
+
+/// Writes `input` to the pipe on a thread and closes it: a harness that does not read, or reads late,
+/// never holds up the runner. A pipe the harness closed is not an error.
+fn feed(mut pipe: impl Write + Send + 'static, input: Vec<u8>) {
+    std::thread::spawn(move || {
+        let _ = pipe.write_all(&input);
+    });
 }
 
 /// Reads a pipe on a thread; what arrived can be taken at any time.
@@ -144,15 +271,18 @@ fn mark() -> String {
     )
 }
 
-/// Runs `argv` in `dir` with no input until it ends, `timeout` passes or `cancel` is set. When it
-/// returns, the process tree has ended. With `search` the program is looked up there, and it is the
-/// `PATH` of the process. An error means that the program did not run.
+/// Runs `argv` in `dir` until it ends, `timeout` passes or `cancel` is set. Its standard input is
+/// `input` followed by the end, without one it has no input. When it returns, the process tree has
+/// ended. With `search` the program is looked up there, and it is the `PATH` of the process. `running` is called again and again while the process runs. An error means
+/// that the program did not run.
 pub(crate) fn run(
     argv: &[String],
+    input: Option<&str>,
     dir: &Path,
     search: Option<&OsStr>,
     timeout: Duration,
     cancel: &AtomicBool,
+    running: &mut dyn FnMut(),
 ) -> Result<Finished, String> {
     let (program, args) = argv.split_first().ok_or("the harness has no command")?;
     let mut command = Command::new(resolve(program, search)?);
@@ -162,7 +292,11 @@ pub(crate) fn run(
     command
         .args(args)
         .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mark = mark();
@@ -182,6 +316,12 @@ pub(crate) fn run(
     };
     let stdout = Drain::new(child.stdout.take().expect("piped"));
     let stderr = Drain::new(child.stderr.take().expect("piped"));
+    if let Some(input) = input {
+        feed(
+            child.stdin.take().expect("piped"),
+            input.as_bytes().to_vec(),
+        );
+    }
     let end = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(End::Exited(status)),
@@ -195,6 +335,7 @@ pub(crate) fn run(
             break Ok(End::TimedOut);
         }
         tree.watch();
+        running();
         std::thread::sleep(POLL);
     };
     // also after a normal end: nothing of the run stays behind
@@ -523,6 +664,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_process_is_alive_until_it_has_ended() {
+        assert!(alive(std::process::id()));
+        // no test name has this filter: the test binary ends at once
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no-such-test"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        assert!(!alive(pid));
+    }
+
+    #[test]
     fn a_command_is_never_looked_up_in_the_directory_of_the_run() {
         assert!(resolve("./claude", None).unwrap_err().contains("absolute"));
         assert!(
@@ -535,6 +691,47 @@ mod tests {
                 .unwrap_err()
                 .contains("was not found")
         );
+    }
+
+    fn length(platform: Platform, args: &[&str]) -> Result<(), String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        check_length(platform, "p", &args, 1)
+    }
+
+    #[test]
+    fn linux_limits_the_bytes_of_the_argument_with_the_prompt() {
+        let fits = "a".repeat(LINUX_ARGUMENT);
+        length(Platform::Linux, &["-p", &fits]).unwrap();
+        let long = format!("{fits}a");
+        let error = length(Platform::Linux, &["-p", &long]).unwrap_err();
+        for part in ["131072 bytes", "131071 bytes", "printStdin"] {
+            assert!(error.contains(part), "{error}");
+        }
+        // bytes, not characters
+        length(Platform::Linux, &["-p", &"ä".repeat(65_536)]).unwrap_err();
+        // the arguments before those of the prompt are not its matter
+        length(Platform::Linux, &[&long, "p"]).unwrap();
+        length(Platform::Other, &["-p", &long]).unwrap();
+    }
+
+    #[test]
+    fn windows_limits_the_units_of_the_quoted_command_line() {
+        // `"p" "-p" "…"`: 3 for the program, 5 for `-p`, 3 around the prompt
+        let room = WINDOWS_COMMAND_LINE - 11;
+        length(Platform::Windows, &["-p", &"a".repeat(room)]).unwrap();
+        let error = length(Platform::Windows, &["-p", &"a".repeat(room + 1)]).unwrap_err();
+        for part in ["32767 UTF-16 units", "32766 UTF-16 units", "printStdin"] {
+            assert!(error.contains(part), "{error}");
+        }
+        // two units each, one unit of three bytes each
+        length(Platform::Windows, &["-p", &"😀".repeat(room / 2 + 1)]).unwrap_err();
+        length(Platform::Windows, &["-p", &"€".repeat(room)]).unwrap();
+        // a quote is escaped, and so are the backslashes before it and before the closing quote
+        assert_eq!(quoted_units(r#"a"b"#), 6);
+        assert_eq!(quoted_units(r#"\""#), 6);
+        assert_eq!(quoted_units(r"a\b"), 5);
+        assert_eq!(quoted_units(r"a\"), 5);
+        length(Platform::Windows, &["-p", &"\"".repeat(room / 2 + 1)]).unwrap_err();
     }
 
     #[test]

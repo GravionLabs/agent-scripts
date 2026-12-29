@@ -164,7 +164,9 @@ const DROPPED: [&str; 6] = [
 fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
     let s = Setup::new();
     let script = s.script(FRONT);
-    let (code, record, stderr) = s.triggered(&script, &[], &[]);
+    let input = s.path("input");
+    let env = [("FAKE_STDIN", input.to_str().unwrap())];
+    let (code, record, stderr) = s.triggered(&script, &[], &env);
     assert_eq!(code, 0, "{record} {stderr}");
     assert_eq!(record["text"], "answer");
     assert_eq!(record["droppedTools"], json!(DROPPED));
@@ -187,7 +189,8 @@ fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
             .get("additionalDirectories")
             .is_none()
     );
-    let prompt = after(&argv, "-p");
+    assert_eq!(argv.last().unwrap(), "-p");
+    let prompt = fs::read_to_string(input).unwrap();
     assert!(prompt.starts_with("do it\n"), "{prompt}");
     assert!(prompt.contains("NEEDS-DECISION:"), "{prompt}");
 }
@@ -196,7 +199,8 @@ fn a_triggered_run_gets_the_limits_and_names_what_it_dropped() {
 fn a_manual_run_is_unchanged() {
     let s = Setup::new();
     let script = s.script(FRONT);
-    let out = s.run(&script, &[], &[]);
+    let input = s.path("input");
+    let out = s.run(&script, &[], &[("FAKE_STDIN", input.to_str().unwrap())]);
     assert_eq!(out.status.code(), Some(0));
     let record: Value = serde_json::from_slice(&out.stdout).unwrap();
     // the answer is what the harness printed, whatever it is
@@ -214,8 +218,9 @@ fn a_manual_run_is_unchanged() {
     for tool in ["Read", "Edit(docs/**)"].iter().chain(&DROPPED) {
         expected.extend(["--allowedTools".to_owned(), (*tool).to_owned()]);
     }
-    expected.extend(["-p", "do it"].map(str::to_owned));
+    expected.push("-p".to_owned());
     assert_eq!(s.argv(), expected);
+    assert_eq!(fs::read_to_string(input).unwrap(), "do it");
     // a marker in a manual run means nothing
     fs::remove_file(s.path("work/out.md")).unwrap();
     let out = s.run(&script, &[], &[("FAKE_STDOUT", "NEEDS-DECISION: x")]);
@@ -271,6 +276,48 @@ fn the_home_directory_and_the_configuration_are_refused() {
     fs::create_dir(s.path("a*")).unwrap();
     let stderr = s.refused(&script, &["--dir", s.path("a*").to_str().unwrap()]);
     assert!(stderr.contains("permission rule"), "{stderr}");
+}
+
+/// Without `AGENT_SCRIPTS_CONFIG_DIR`: neither directory of the rule, whichever is in use.
+#[cfg(unix)]
+#[test]
+fn both_config_directories_of_the_platform_are_refused() {
+    let s = Setup::new();
+    let script = s.script("tools: []");
+    // outside the home, so nothing else protects it
+    let new = s.path("xdg/agent-scripts");
+    let old = s.path("home/Library/Application Support/agent-scripts");
+    fs::create_dir_all(old.join("scripts")).unwrap();
+    let env = [
+        ("AGENT_SCRIPTS_CONFIG_DIR", ""),
+        ("XDG_CONFIG_HOME", s.path("xdg").to_str().unwrap()),
+    ]
+    .map(|(name, value)| (name, value.to_owned()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let mut dirs = vec![new.clone()];
+    if cfg!(target_os = "macos") {
+        dirs.push(old);
+    }
+    // first the old one is in use on macOS, then the new one
+    for new_exists in [false, true] {
+        if new_exists {
+            fs::create_dir_all(&new).unwrap();
+        }
+        for dir in &dirs {
+            // a directory that does not exist cannot be the one of a run: its parent holds it
+            let dir = if dir.exists() {
+                dir.as_path()
+            } else {
+                dir.parent().unwrap()
+            };
+            fs::create_dir_all(dir).unwrap();
+            let args = ["--dir", dir.to_str().unwrap()];
+            let (code, record, stderr) = s.triggered(&script, &args, &env);
+            assert_eq!((code, &record["status"]), (6, &json!("refused")), "{dir:?}");
+            assert!(stderr.contains("user configuration"), "{dir:?}: {stderr}");
+            assert!(!s.started(), "the harness started");
+        }
+    }
 }
 
 #[test]
@@ -412,7 +459,12 @@ fn the_events_name_the_dropped_tools_and_why_the_run_is_an_error() {
     ] {
         let env = [("FAKE_STDOUT", stdout), ("AGENT_EVENTS_RUN", id)];
         s.triggered(&script, &[], &env);
-        let file = s.path(&format!("work/.git/.agents/events/{id}.jsonl"));
+        let state = if cfg!(windows) {
+            "home"
+        } else {
+            "home/.local/state"
+        };
+        let file = s.path(&format!("{state}/agent-events/{id}.jsonl"));
         let events: Vec<Value> = fs::read_to_string(file)
             .unwrap()
             .lines()

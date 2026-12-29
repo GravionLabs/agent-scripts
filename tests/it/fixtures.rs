@@ -21,6 +21,7 @@ const PARSER_ONLY: &[&str] = &[
     "no-frontmatter",
     "path-absolute",
     "path-escapes",
+    "path-unknown-placeholder",
     "timeout-too-long",
     "unclosed-frontmatter",
     "unknown-placeholder",
@@ -169,6 +170,9 @@ fn parser_and_schema_agree_on_boundary_values() {
         ("output: { target: show, path: x }", true),
         ("output: { target: show, path: \"\" }", false),
         ("output: { target: file, path: a/b }", true),
+        ("output: { target: show, path: a/ }", false),
+        ("output: { target: replace, path: 'a\\' }", false),
+        ("output: { target: append, path: a/b/ }", false),
         ("output: { target: null }", false),
         ("timeout: 1s", true),
         ("timeout: 2h", true),
@@ -190,6 +194,33 @@ fn parser_and_schema_agree_on_boundary_values() {
         assert_eq!(parsed.is_ok(), *valid, "parser: {front}: {parsed:?}");
         let json = frontmatter(&text).expect("frontmatter");
         assert_eq!(schema.is_valid(&json), *valid, "schema: {front}");
+    }
+}
+
+/// The placeholders of `output.path` are checked like those of the body, for every target and
+/// wherever `inputs` stands.
+#[test]
+fn the_output_path_takes_builtins_and_declared_inputs_only() {
+    let parse = |front: &str| {
+        let text = format!("---\n{front}\n---\nPrompt.\n");
+        format::parse(Path::new("case.md"), &text)
+    };
+    for front in [
+        "output: { target: file, path: \"{dir}/{file}-{selection}.md\" }",
+        "output: { target: file, path: \"{who}\" }\ninputs: { who: {} }",
+        "output: { target: file, path: \"{{nope}}.md\" }",
+    ] {
+        assert!(parse(front).is_ok(), "{front}");
+    }
+    for target in ["show", "file", "append", "replace"] {
+        let front = format!("output: {{ target: {target}, path: \"{{x}}-{{x}}\" }}");
+        let errors = parse(&front).expect_err("invalid").errors;
+        let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            errors,
+            ["output.path: unknown placeholder {x}; write {{ and }} for literal braces"],
+            "{front}"
+        );
     }
 }
 

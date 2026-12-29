@@ -70,6 +70,17 @@ pub enum Target {
     Replace,
 }
 
+impl Target {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Target::Show => "show",
+            Target::File => "file",
+            Target::Append => "append",
+            Target::Replace => "replace",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Output {
     pub target: Target,
@@ -111,6 +122,8 @@ pub struct Script {
     pub model: Option<String>,
     pub tools: Vec<String>,
     pub inputs: BTreeMap<String, Input>,
+    /// The names of `inputs` as the file declares them, the order a run asks for them in.
+    pub input_order: Vec<String>,
     pub output: Output,
     pub timeout: Duration,
     /// The most turns of the print-mode call; a harness without a turn limit refuses the run. Only a
@@ -133,8 +146,9 @@ pub struct Invalid {
     /// The `name` of the frontmatter when it is valid, else the file name without `.md`.
     pub name: String,
     /// Whether the file is known to carry `name`: it sets it, or its frontmatter was read and sets
-    /// none. `false` when `name` is only a stand-in (broken frontmatter, an invalid `name`); such a
-    /// name makes no other script a duplicate.
+    /// none. `false` when `name` is only a stand-in (broken frontmatter, an invalid `name`). A
+    /// stand-in counts for duplicates of its directory, but not for a script and a workflow of one
+    /// name.
     pub named: bool,
     /// The harness, when it could be read.
     pub harness: Option<String>,
@@ -291,18 +305,10 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
     if prompt.is_empty() {
         p.error("body", "empty: the body is the prompt");
     }
-    for placeholder in expand::placeholders(prompt) {
-        if !expand::BUILTINS.contains(&placeholder) && !declared.iter().any(|d| d == placeholder) {
-            let issue = Issue::new(
-                "body",
-                format!(
-                    "unknown placeholder {{{placeholder}}}; write {{{{ and }}}} for literal braces"
-                ),
-            );
-            if !p.errors.contains(&issue) {
-                p.errors.push(issue);
-            }
-        }
+    p.placeholders("body", prompt, &declared);
+    // after all keys: `inputs` may stand below `output`
+    if let Some(path) = &output.path {
+        p.placeholders("output.path", path, &declared);
     }
 
     match (name, harness) {
@@ -315,6 +321,7 @@ pub fn parse(file: &Path, text: &str) -> Result<Script, Box<Invalid>> {
             model,
             tools,
             inputs,
+            input_order: declared,
             output,
             timeout,
             max_turns: None,
@@ -419,6 +426,25 @@ struct Parser {
 impl Parser {
     fn error(&mut self, key: impl Into<String>, reason: impl Into<String>) {
         self.errors.push(Issue::new(key, reason));
+    }
+
+    /// Reports every placeholder of `template` that is neither built in nor declared, each once.
+    fn placeholders(&mut self, key: &str, template: &str, declared: &[String]) {
+        for placeholder in expand::placeholders(template) {
+            if !expand::BUILTINS.contains(&placeholder)
+                && !declared.iter().any(|d| d == placeholder)
+            {
+                let issue = Issue::new(
+                    key,
+                    format!(
+                        "unknown placeholder {{{placeholder}}}; write {{{{ and }}}} for literal braces"
+                    ),
+                );
+                if !self.errors.contains(&issue) {
+                    self.errors.push(issue);
+                }
+            }
+        }
     }
 
     fn unknown(&mut self, extra: &mut Mapping, at: &str, key: &str, value: &Value) {
@@ -554,6 +580,14 @@ impl Parser {
                 "path" => out.path = self.non_empty("output.path", value),
                 _ => self.unknown(&mut out.extra, &format!("output.{key}"), key, value),
             }
+        }
+        if let Some(path) = &out.path
+            && path.ends_with(['/', '\\'])
+        {
+            self.error(
+                "output.path",
+                format!("{path:?} ends with a separator, so it names no file"),
+            );
         }
         if target_ok && matches!(out.target, Target::File | Target::Append) {
             match &out.path {

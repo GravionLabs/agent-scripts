@@ -145,8 +145,10 @@ fn configuration(host: &Host, home: Option<&Path>) -> Vec<PathBuf> {
         all.push(claude.join("settings.json"));
         all.push(claude);
     }
-    if let Some(runner) = dir::user_config_dir() {
+    // also the directory that is not in use: the run must not fill the one that counts later
+    for runner in dir::all_config_dirs() {
         all.push(runner.join("config.json"));
+        all.push(runner.join("scripts"));
         all.push(runner);
     }
     if let Some(file) = &host.config_file {

@@ -27,7 +27,9 @@
           },
           "host": { "$ref": "#/$defs/host" },
           "agent": { "type": "object", "properties": { "harness": { "type": "string" }, "model": { "type": "string" } } },
-          "subject": { "$ref": "#/$defs/subject" }
+          "subject": { "$ref": "#/$defs/subject" },
+          "origin": { "$ref": "#/$defs/origin" },
+          "accepts": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/commandType" }, "description": "command types the writer handles (ADR 0005); absent: the run takes no commands" }
         } } },
     { "if": { "properties": { "type": { "const": "run.finished" } }, "required": ["type"] },
       "then": {
@@ -87,11 +89,36 @@
           "links": { "$ref": "#/$defs/links" }
         } } },
     { "if": { "properties": { "type": { "const": "attention.resolved" } }, "required": ["type"] },
-      "then": { "required": ["id"], "properties": { "id": { "$ref": "#/$defs/id" } } } }
+      "then": { "required": ["id"], "properties": { "id": { "$ref": "#/$defs/id" } } } },
+    { "if": { "properties": { "type": { "const": "command.accepted" } }, "required": ["type"] },
+      "then": {
+        "required": ["command"],
+        "properties": {
+          "command": { "$ref": "#/$defs/id", "description": "the id of the command" },
+          "reason": { "$ref": "#/$defs/reason" },
+          "text": { "$ref": "#/$defs/text" }
+        } } },
+    { "if": { "properties": { "type": { "const": "command.rejected" } }, "required": ["type"] },
+      "then": {
+        "required": ["command"],
+        "properties": {
+          "command": { "$ref": "#/$defs/id", "description": "the id of the command" },
+          "reason": { "$ref": "#/$defs/reason" },
+          "text": { "$ref": "#/$defs/text" }
+        } } },
+    { "if": { "properties": { "type": { "const": "command.applied" } }, "required": ["type"] },
+      "then": {
+        "required": ["command"],
+        "properties": {
+          "command": { "$ref": "#/$defs/id", "description": "the id of the command" },
+          "reason": { "$ref": "#/$defs/reason" },
+          "text": { "$ref": "#/$defs/text" }
+        } } }
   ],
   "$defs": {
     "runId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "description": "also the file name <run>.jsonl" },
     "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "commandType": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$", "description": "<group>.<name>, for example run.stop; profile commands are <profile>.<name>" },
     "reason": { "type": "string", "pattern": "^[a-z][a-z0-9.-]*$", "description": "machine-readable code; profile reasons are prefixed <profile>." },
     "text": { "type": "string", "minLength": 1, "description": "the human sentence for the reason" },
     "subject": {
@@ -124,6 +151,16 @@
         "n": { "type": "integer", "minimum": 1 },
         "total": { "type": "integer", "minimum": 1 },
         "text": { "type": "string" }
+      }
+    },
+    "origin": {
+      "type": "object",
+      "description": "where the run comes from; host is the machine, not the host map of display keys",
+      "properties": {
+        "repo": { "type": "string" },
+        "branch": { "type": "string" },
+        "worktree": { "type": "string" },
+        "host": { "type": "string" }
       }
     },
     "host": {
