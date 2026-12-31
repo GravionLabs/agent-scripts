@@ -12,7 +12,7 @@ linux='["ubuntu-24.04"]'
 all='["ubuntu-24.04","macos-latest","windows-latest"]'
 
 # What no Rust job reads. Any other file runs them, also a new one that nobody listed here.
-no_rust='^(docs/(adr/|[^/]+$)|\.agents/|(README|CHANGELOG)\.md$|LICENSE-|cliff\.toml$|GitVersion\.yml$|skills-lock\.json$|\.gitignore$|\.github/(renovate|zizmor|rulesets/)|\.github/workflows/(all-systems-label|release|renovate|renovate-config)\.yml$)'
+no_rust='^(docs/(adr/|[^/]+$)|\.agents/|(README|CHANGELOG)\.md$|LICENSE-|cliff\.toml$|GitVersion\.yml$|\.gitignore$|\.github/(renovate|zizmor|rulesets/)|\.github/workflows/(all-systems-label|release|renovate|renovate-config)\.yml$)'
 # Files that concern every system.
 every_system='^(.*/)?Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$|^\.github/scripts/ci-changes\.sh$|^src/process\.rs$|^tests/helpers/fake_harness\.rs$'
 # Code that differs per system: the changed function, with its attributes, has a condition for a system, or starts a
@@ -40,7 +40,8 @@ functions=$(git -c core.attributesFile="$attributes" diff -W --no-renames HEAD^1
   { printf " %s", $0 }
 ')
 
-# AGENTS.md and docs/agents-md-refs/ are not in no_rust: a test checks their size.
+# AGENTS.md and docs/agents-md-refs/ are not in no_rust: a test checks the size of the first and that the second does
+# not exist.
 systems=$linux
 if [ -z "$files" ] || ! grep -qvE "$no_rust" <<< "$files"; then
   systems='[]'
