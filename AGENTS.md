@@ -4,6 +4,8 @@ Guidance for humans and coding agents working in this repository. Generated text
 
 ## Checks
 
+Before a commit, run the tests of what you changed and format and lint of the changed files. The checks of the pull request run all of it:
+
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
