@@ -18,6 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **spec**: Specification and ADR of agent scripts in this repository (#71)
 - Run agent scripts from cron, systemd timers and CI (#78)
 - Audit AGENTS.md and keep it small in CI (#86)
+- Update CHANGELOG.md for v0.4.0 [skip ci]
 
 
 ### Features
