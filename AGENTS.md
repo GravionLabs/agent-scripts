@@ -21,7 +21,3 @@ cargo test --locked
 - Raise the toolchain of `rust-toolchain.toml` together with `rust-version` in `Cargo.toml`.
 - Actions are pinned to a commit SHA with the version as a comment (`@<sha> # v4.4.0`), never a branch or a tag. The exception: workflows and actions of GravionLabs/ci follow the major tag `@v1`, never `@main`.
 - Commits and pull request titles follow Conventional Commits.
-
-## Read before
-
-- Before releasing, finishing a failed release or changing `.github/workflows/release.yml`, read `docs/agents-md-refs/release.md`.

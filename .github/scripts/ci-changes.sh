@@ -40,7 +40,8 @@ functions=$(git -c core.attributesFile="$attributes" diff -W --no-renames HEAD^1
   { printf " %s", $0 }
 ')
 
-# AGENTS.md and docs/agents-md-refs/ are not in no_rust: a test checks their size.
+# AGENTS.md and docs/agents-md-refs/ are not in no_rust: a test checks the size of the first and that the second does
+# not exist.
 systems=$linux
 if [ -z "$files" ] || ! grep -qvE "$no_rust" <<< "$files"; then
   systems='[]'

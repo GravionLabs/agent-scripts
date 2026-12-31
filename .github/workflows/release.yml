@@ -98,7 +98,7 @@ jobs:
           case $rc in
             0)
               echo "released=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::the tag v$VERSION exists already, nothing to release. If its GitHub Release or assets are missing, see docs/agents-md-refs/release.md."
+              echo "::notice::the tag v$VERSION exists already, nothing to release. If its GitHub Release or assets are missing, finish them by hand: a re-run writes nothing."
               ;;
             2) ;;
             *) echo "could not query origin for the tag v$VERSION (exit $rc)" >&2; exit 1 ;;
@@ -198,7 +198,7 @@ jobs:
             exit 1
           fi
           echo "moved=true" >> "$GITHUB_OUTPUT"
-          echo "::notice::$moved, the run of the newer commit releases both. If this is a re-run of a release that stopped after tagging v$VERSION, see docs/agents-md-refs/release.md."
+          echo "::notice::$moved, the run of the newer commit releases both. If this is a re-run of a release that stopped after tagging v$VERSION, finish by hand what is missing: a re-run writes nothing."
 
       # Commits Cargo.toml, Cargo.lock and CHANGELOG.md to main in one [skip ci] commit, tags that commit, creates the
       # release (skipped when it exists) and closes the issues and milestones it shipped.
